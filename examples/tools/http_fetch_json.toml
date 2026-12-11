@@ -1,0 +1,17 @@
+name = "http_fetch_json"
+description = "Fetch a JSON HTTP/HTTPS endpoint with timeout and size limit."
+runtime = "python3"
+entrypoint = "http_fetch_json.py"
+timeout_ms = 15000
+
+[input_schema]
+type = "object"
+required = ["url"]
+
+[input_schema.properties.url]
+type = "string"
+description = "Target http:// or https:// URL."
+
+[input_schema.properties.timeout_secs]
+type = "number"
+description = "Request timeout in seconds (default 8)."

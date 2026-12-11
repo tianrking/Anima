@@ -1,0 +1,16 @@
+name = "git_brief"
+description = "Inspect a Git repository: current branch, short status, recent commits, and diffstat."
+runtime = "python3"
+entrypoint = "git_brief.py"
+timeout_ms = 10000
+
+[input_schema]
+type = "object"
+
+[input_schema.properties.repo_path]
+type = "string"
+description = "Repository path (defaults to current working directory)."
+
+[input_schema.properties.commits]
+type = "integer"
+description = "Number of recent commits to display (default 5, max 20)."

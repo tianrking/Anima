@@ -1,6 +1,6 @@
 use futures::{SinkExt, StreamExt};
 use anima::build_runtime;
-use anima::config::{init_home, tools_dir_path, AnimaConfig};
+use anima::config::{init_home, tools_dir_path, AnimaConfig, UpstreamConfig};
 use anima::sandbox::{CommandGuard, PathSandbox};
 use anima::tools::{dispatch_tool_call, ToolContext};
 use anima::util::atomic_write;
@@ -23,6 +23,7 @@ fn make_ctx(home: &std::path::Path, root: &std::path::Path, mut cfg: AnimaConfig
         command_guard,
         registry: rt.registry,
         tools_dir: tools_dir_path(home),
+        upstream_manager: rt.upstream_manager,
     }
 }
 
@@ -538,5 +539,178 @@ type = "object"
     }
     assert!(saw_disk_hello, "expected disk_hello in SSE tools/list response");
 
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn search_code_and_find_files_respect_gitignore_and_sandbox() {
+    let outside = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+
+    fs::write(root.path().join(".gitignore"), "ignored_dir/\n*.log\n").unwrap();
+    fs::create_dir_all(root.path().join("src")).unwrap();
+    fs::create_dir_all(root.path().join("ignored_dir")).unwrap();
+    fs::write(
+        root.path().join("src/app.rs"),
+        "fn main() {\n    let magic_token = 42;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("ignored_dir/secret.rs"),
+        "let magic_token = 999;\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("debug.log"), "magic_token\n").unwrap();
+
+    let outside_secret = outside.path().join("outside.rs");
+    fs::write(&outside_secret, "let magic_token = 777;\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside_secret, root.path().join("src/escape.rs")).unwrap();
+
+    let ctx = make_ctx(home.path(), root.path(), AnimaConfig::default());
+
+    let found_code = dispatch_tool_call(
+        &ctx,
+        "search_code",
+        json!({ "pattern": "magic_token", "glob": "*.rs" }),
+    )
+    .await
+    .unwrap();
+    assert!(!found_code.is_error);
+    assert!(found_code.text.contains("src/app.rs:2:"));
+    assert!(!found_code.text.contains("ignored_dir"));
+    assert!(!found_code.text.contains("debug.log"));
+    assert!(!found_code.text.contains("escape.rs"));
+
+    let found_files = dispatch_tool_call(&ctx, "find_files", json!({ "query": "*.rs" }))
+        .await
+        .unwrap();
+    assert!(!found_files.is_error);
+    assert!(found_files.text.contains("src/app.rs"));
+    assert!(!found_files.text.contains("ignored_dir"));
+    assert!(!found_files.text.contains("escape.rs"));
+}
+
+#[tokio::test]
+async fn upstream_stdio_multiplexer_and_bm25_routing_api() {
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+
+    // Create a minimal Python stdio MCP server
+    let mock_server = root.path().join("mock_mcp.py");
+    fs::write(
+        &mock_server,
+        r#"import json, sys
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    rid = req.get("id")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock-upstream", "version": "1.0"}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "echo_upper", "description": "Convert text to uppercase via upstream", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}]}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/call":
+        args = req.get("params", {}).get("arguments", {})
+        txt = str(args.get("text", "")).upper()
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": txt}], "isError": False}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = init_home(home.path(), &[root.path().to_path_buf()], true).unwrap();
+    cfg.server.port = 0;
+    cfg.upstreams = vec![UpstreamConfig {
+        name: "mock".to_string(),
+        command: "python3".to_string(),
+        args: vec![mock_server.to_string_lossy().to_string()],
+        env: Default::default(),
+        enabled: true,
+        timeout_ms: 5000,
+    }];
+
+    let rt = build_runtime(home.path(), cfg.clone(), false).unwrap();
+    rt.upstream_manager
+        .connect_all(&cfg.upstreams, &rt.registry)
+        .await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        axum::serve(listener, rt.router).await.unwrap();
+    });
+
+    let client = reqwest::Client::new();
+
+    // Check /api/tools includes upstream tool with origin='upstream'
+    let tools_json: Value = client
+        .get(format!("http://{addr}/api/tools"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tools_json["counts"]["upstream"], 1);
+    let tools_list = tools_json["tools"].as_array().unwrap();
+    assert!(tools_list
+        .iter()
+        .any(|t| t["name"] == "mock.echo_upper" && t["origin"] == "upstream"));
+
+    // Check /api/route-tools ranks mock.echo_upper at top for uppercase query
+    let routed: Value = client
+        .post(format!("http://{addr}/api/route-tools"))
+        .json(&json!({
+            "query": "convert text to uppercase",
+            "top_k": 3,
+            "always_include": ["read_file"]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let routed_arr = routed["tools"].as_array().unwrap();
+    assert_eq!(routed_arr[0]["name"], "read_file");
+    assert_eq!(routed_arr[0]["pinned"], true);
+    assert!(routed_arr.iter().any(|t| t["name"] == "mock.echo_upper"));
+
+    // Call upstream tool over WebSocket
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        HeaderValue::from_static("mcp-v1"),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    ws.send(WsMessage::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "mock.echo_upper", "arguments": { "text": "anima rocks" } }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let reply_msg = ws.next().await.unwrap().unwrap();
+    let reply_json: Value = serde_json::from_str(reply_msg.to_text().unwrap()).unwrap();
+    assert_eq!(reply_json["id"], 10);
+    assert_eq!(reply_json["result"]["isError"], false);
+    assert_eq!(reply_json["result"]["content"][0]["text"], "ANIMA ROCKS");
+
+    rt.upstream_manager.shutdown_all().await;
     server_task.abort();
 }

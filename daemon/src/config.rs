@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,7 @@ pub struct AnimaConfig {
     pub security: SecurityConfig,
     pub exec: ExecConfig,
     pub forge: ForgeConfig,
+    pub upstreams: Vec<UpstreamConfig>,
 }
 
 impl Default for AnimaConfig {
@@ -21,8 +23,31 @@ impl Default for AnimaConfig {
             security: SecurityConfig::default(),
             exec: ExecConfig::default(),
             forge: ForgeConfig::default(),
+            upstreams: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpstreamConfig {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default = "default_upstream_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_upstream_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_upstream_enabled() -> bool {
+    true
+}
+
+fn default_upstream_timeout_ms() -> u64 {
+    30_000
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

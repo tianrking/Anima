@@ -2,7 +2,9 @@ pub mod config;
 pub mod mcp;
 pub mod registry;
 pub mod sandbox;
+pub mod service;
 pub mod tools;
+pub mod upstream;
 pub mod util;
 
 use anyhow::Result;
@@ -15,6 +17,7 @@ use mcp::{build_router, GatewayState, McpDispatcher};
 use registry::{spawn_tools_watcher, ToolRegistry};
 use sandbox::{CommandGuard, PathSandbox};
 use tools::{builtin_definitions, ToolContext};
+use upstream::UpstreamManager;
 
 pub struct DaemonRuntime {
     pub config: Arc<AnimaConfig>,
@@ -22,6 +25,7 @@ pub struct DaemonRuntime {
     pub state: GatewayState,
     pub router: axum::Router,
     pub watcher_handle: JoinHandle<()>,
+    pub upstream_manager: Arc<UpstreamManager>,
 }
 
 pub fn build_runtime(home: &Path, config: AnimaConfig, watch_tools: bool) -> Result<DaemonRuntime> {
@@ -32,6 +36,7 @@ pub fn build_runtime(home: &Path, config: AnimaConfig, watch_tools: bool) -> Res
     let sandbox = Arc::new(PathSandbox::new(&config.security.allowed_roots)?);
     let command_guard = Arc::new(CommandGuard::new(&config.security.blocked_command_patterns)?);
     let registry = ToolRegistry::new(builtin_definitions());
+    let upstream_manager = Arc::new(UpstreamManager::new());
 
     let summary = registry.reload_from_dir(&tools_dir, &config.forge.allowed_runtimes);
     if !summary.errors.is_empty() {
@@ -56,6 +61,7 @@ pub fn build_runtime(home: &Path, config: AnimaConfig, watch_tools: bool) -> Res
         command_guard,
         registry: registry.clone(),
         tools_dir,
+        upstream_manager: upstream_manager.clone(),
     };
 
     let dispatcher = McpDispatcher::new(ctx);
@@ -68,5 +74,6 @@ pub fn build_runtime(home: &Path, config: AnimaConfig, watch_tools: bool) -> Res
         state,
         router,
         watcher_handle,
+        upstream_manager,
     })
 }

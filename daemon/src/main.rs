@@ -10,13 +10,14 @@ use anima::build_runtime;
 use anima::config::{config_file_path, init_home, load_or_init, resolve_home, tools_dir_path};
 use anima::registry::ToolRegistry;
 use anima::sandbox::PathSandbox;
+use anima::service::{install_service, status_service, uninstall_service};
 use anima::tools::builtin_definitions;
 
 #[derive(Parser)]
 #[command(
     name = "anima",
     version,
-    about = "Anima — Local-first Rust MCP daemon giving Web AI local hands and hot-reloaded self-forging tools"
+    about = "Anima — Local-first Rust MCP daemon giving Web AI local hands, upstream MCP multiplexing, BM25 routing, and hot-reloaded self-forging tools"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -46,7 +47,7 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
-    /// Check configuration, allowed_roots, script runtimes, and loaded tools
+    /// Check configuration, allowed_roots, script runtimes, upstreams, and loaded tools
     Doctor {
         #[arg(long)]
         home: Option<PathBuf>,
@@ -56,12 +57,42 @@ enum Commands {
         #[command(subcommand)]
         action: ToolsCommands,
     },
+    /// Manage background OS autostart service (launchd on macOS / systemd --user on Linux)
+    Service {
+        #[command(subcommand)]
+        action: ServiceCommands,
+    },
 }
 
 #[derive(Subcommand)]
 enum ToolsCommands {
     /// List all built-in and forged dynamic tools
     List {
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceCommands {
+    /// Install & activate user autostart service
+    Install {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long = "root")]
+        roots: Vec<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Uninstall user autostart service
+    Uninstall {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Check user autostart service status
+    Status {
         #[arg(long)]
         home: Option<PathBuf>,
     },
@@ -100,26 +131,47 @@ async fn main() -> Result<()> {
                 .parse()
                 .with_context(|| format!("invalid bind address: {addr_str}"))?;
 
-            let runtime = build_runtime(&home_dir, cfg, true)?;
-            let (builtin_cnt, dynamic_cnt) = runtime.registry.counts();
+            let runtime = build_runtime(&home_dir, cfg.clone(), true)?;
+
+            if !cfg.upstreams.is_empty() {
+                let mgr = runtime.upstream_manager.clone();
+                let reg = runtime.registry.clone();
+                let upstreams = cfg.upstreams.clone();
+                tokio::spawn(async move {
+                    mgr.connect_all(&upstreams, &reg).await;
+                });
+            }
+
+            let (builtin_cnt, dynamic_cnt, upstream_cnt) = runtime.registry.counts_detailed();
 
             let listener = TcpListener::bind(addr)
                 .await
                 .with_context(|| format!("failed to bind {addr}"))?;
             let bound = listener.local_addr()?;
 
-            tracing::info!("Anima daemon v{} listening on {}", env!("CARGO_PKG_VERSION"), bound);
+            tracing::info!(
+                "Anima daemon v{} listening on {}",
+                env!("CARGO_PKG_VERSION"),
+                bound
+            );
             tracing::info!("  WebSocket : ws://{}/ws", bound);
             tracing::info!("  SSE       : http://{}/sse", bound);
+            tracing::info!("  API       : http://{}/api/tools  |  POST /api/route-tools", bound);
             tracing::info!("  Health    : http://{}/health", bound);
             tracing::info!("  Tools dir : {}", tools_dir_path(&home_dir).display());
-            tracing::info!("  Tools     : {} built-in + {} forged", builtin_cnt, dynamic_cnt);
+            tracing::info!(
+                "  Tools     : {} built-in + {} forged + {} upstream",
+                builtin_cnt,
+                dynamic_cnt,
+                upstream_cnt
+            );
 
             axum::serve(listener, runtime.router)
                 .with_graceful_shutdown(shutdown_signal())
                 .await?;
 
             runtime.watcher_handle.abort();
+            runtime.upstream_manager.shutdown_all().await;
             tracing::info!("Anima daemon stopped cleanly");
         }
         Commands::Doctor { home } => {
@@ -156,12 +208,27 @@ async fn main() -> Result<()> {
                     .output()
                     .map(|o| o.status.success())
                     .unwrap_or(false);
-                println!("    - {:<10} {}", rt, if ok { "OK" } else { "NOT FOUND / FAILED" });
+                println!(
+                    "    - {:<10} {}",
+                    rt,
+                    if ok { "OK" } else { "NOT FOUND / FAILED" }
+                );
+            }
+
+            println!("  upstreams  : {} configured", cfg.upstreams.len());
+            for up in &cfg.upstreams {
+                println!(
+                    "    - {:<14} [{}] {}",
+                    up.name,
+                    if up.enabled { "enabled" } else { "disabled" },
+                    up.command
+                );
             }
 
             let reg = ToolRegistry::new(builtin_definitions());
-            let summary = reg.reload_from_dir(&tools_dir_path(&home_dir), &cfg.forge.allowed_runtimes);
-            let (b, d) = reg.counts();
+            let summary =
+                reg.reload_from_dir(&tools_dir_path(&home_dir), &cfg.forge.allowed_runtimes);
+            let (b, d, _) = reg.counts_detailed();
             println!("  tools      : {b} built-in, {d} forged");
             for err in summary.errors {
                 println!("  [WARN]     : {err}");
@@ -172,7 +239,8 @@ async fn main() -> Result<()> {
                 let home_dir = resolve_home(home.as_deref())?;
                 let cfg = load_or_init(&home_dir, &[])?;
                 let reg = ToolRegistry::new(builtin_definitions());
-                let summary = reg.reload_from_dir(&tools_dir_path(&home_dir), &cfg.forge.allowed_runtimes);
+                let summary =
+                    reg.reload_from_dir(&tools_dir_path(&home_dir), &cfg.forge.allowed_runtimes);
                 println!("Built-in tools:");
                 for def in reg.list_definitions() {
                     if reg.is_builtin(&def.name) {
@@ -183,7 +251,9 @@ async fn main() -> Result<()> {
                 for dyn_tool in reg.list_dynamic() {
                     println!(
                         "  - {:<20} [{}] {}",
-                        dyn_tool.definition.name, dyn_tool.runtime, dyn_tool.definition.description
+                        dyn_tool.definition.name,
+                        dyn_tool.runtime,
+                        dyn_tool.definition.description
                     );
                 }
                 if !summary.errors.is_empty() {
@@ -192,6 +262,24 @@ async fn main() -> Result<()> {
                         println!("  ! {err}");
                     }
                 }
+            }
+        },
+        Commands::Service { action } => match action {
+            ServiceCommands::Install {
+                home,
+                port,
+                roots,
+                dry_run,
+            } => {
+                let home_dir = resolve_home(home.as_deref())?;
+                install_service(&home_dir, port, &roots, dry_run)?;
+            }
+            ServiceCommands::Uninstall { dry_run } => {
+                uninstall_service(dry_run)?;
+            }
+            ServiceCommands::Status { home } => {
+                let home_dir = resolve_home(home.as_deref())?;
+                status_service(&home_dir)?;
             }
         },
     }

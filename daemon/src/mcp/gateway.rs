@@ -8,7 +8,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use futures::{SinkExt, StreamExt};
@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::config::AnimaConfig;
 use crate::mcp::protocol::{tools_list_changed_notification, McpDispatcher};
-use crate::registry::{RegistryEvent, ToolRegistry};
+use crate::registry::{route_tools, RegistryEvent, ToolRegistry};
 
 #[derive(Clone)]
 pub struct GatewayState {
@@ -57,6 +57,15 @@ struct AuthQuery {
     token: Option<String>,
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
+    include_code: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RouteToolsRequest {
+    query: String,
+    top_k: Option<usize>,
+    #[serde(default)]
+    always_include: Vec<String>,
 }
 
 fn is_origin_allowed(origin: &str, extra_allowed: &[String]) -> bool {
@@ -128,6 +137,8 @@ pub fn build_router(state: GatewayState) -> Router {
 
     Router::new()
         .route("/health", get(health_handler))
+        .route("/api/tools", get(api_tools_handler))
+        .route("/api/route-tools", post(api_route_tools_handler))
         .route("/ws", get(ws_handler))
         .route("/sse", get(sse_handler))
         .route("/message", get(ws_handler).post(message_post_handler))
@@ -144,7 +155,7 @@ async fn health_handler(
         return (code, msg).into_response();
     }
 
-    let (builtin_count, dynamic_count) = state.registry.counts();
+    let (builtin_count, dynamic_count, upstream_count) = state.registry.counts_detailed();
     let sse_count = state.sse_sessions.read().await.len();
     let ws_count = state.ws_sessions.load(Ordering::Relaxed);
 
@@ -152,13 +163,62 @@ async fn health_handler(
         "status": "ok",
         "name": "anima",
         "version": env!("CARGO_PKG_VERSION"),
-        "tools_count": builtin_count + dynamic_count,
+        "tools_count": builtin_count + dynamic_count + upstream_count,
         "builtin_tools_count": builtin_count,
         "dynamic_tools_count": dynamic_count,
+        "upstream_tools_count": upstream_count,
         "active_sessions": sse_count + ws_count,
         "sse_sessions": sse_count,
         "ws_sessions": ws_count,
         "uptime_secs": state.started_at.elapsed().as_secs()
+    }))
+    .into_response()
+}
+
+async fn api_tools_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+
+    let include_code = query.include_code.unwrap_or(false);
+    let tools = state.registry.list_detailed(include_code);
+    let (builtin, forged, upstream) = state.registry.counts_detailed();
+
+    Json(json!({
+        "tools": tools,
+        "counts": {
+            "total": builtin + forged + upstream,
+            "builtin": builtin,
+            "forged": forged,
+            "upstream": upstream
+        }
+    }))
+    .into_response()
+}
+
+async fn api_route_tools_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    Json(body): Json<RouteToolsRequest>,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+
+    let all_tools = state.registry.list_detailed(false);
+    let total = all_tools.len();
+    let top_k = body.top_k.unwrap_or(15).clamp(1, 100);
+    let routed = route_tools(&all_tools, &body.query, top_k, &body.always_include);
+
+    Json(json!({
+        "query": body.query,
+        "total_tools": total,
+        "tools": routed
     }))
     .into_response()
 }

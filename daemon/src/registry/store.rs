@@ -1,3 +1,4 @@
+use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,28 @@ pub struct DynamicTool {
     pub fingerprint: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpstreamTool {
+    pub definition: ToolDefinition,
+    pub upstream_name: String,
+    pub original_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DetailedToolInfo {
+    #[serde(flatten)]
+    pub definition: ToolDefinition,
+    pub origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entrypoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum RegistryEvent {
     ToolsChanged,
@@ -31,12 +54,14 @@ pub struct ReloadSummary {
 pub enum ToolLookup {
     Builtin(ToolDefinition),
     Dynamic(DynamicTool),
+    Upstream(UpstreamTool),
 }
 
 #[derive(Default)]
 struct RegistryState {
     builtin: BTreeMap<String, ToolDefinition>,
     dynamic: BTreeMap<String, DynamicTool>,
+    upstream: BTreeMap<String, UpstreamTool>,
     /// Tracks which tool name came from which manifest filename, so invalid edits preserve old state.
     by_manifest: HashMap<String, DynamicTool>,
 }
@@ -58,6 +83,7 @@ impl ToolRegistry {
             state: Arc::new(RwLock::new(RegistryState {
                 builtin,
                 dynamic: BTreeMap::new(),
+                upstream: BTreeMap::new(),
                 by_manifest: HashMap::new(),
             })),
             tx,
@@ -82,7 +108,54 @@ impl ToolRegistry {
         let guard = self.state.read().unwrap();
         let mut list: Vec<ToolDefinition> = guard.builtin.values().cloned().collect();
         list.extend(guard.dynamic.values().map(|d| d.definition.clone()));
+        list.extend(guard.upstream.values().map(|u| u.definition.clone()));
         list
+    }
+
+    pub fn list_detailed(&self, include_code: bool) -> Vec<DetailedToolInfo> {
+        let guard = self.state.read().unwrap();
+        let mut out = Vec::new();
+        for def in guard.builtin.values() {
+            out.push(DetailedToolInfo {
+                definition: def.clone(),
+                origin: "builtin".to_string(),
+                runtime: None,
+                upstream_name: None,
+                entrypoint: None,
+                code: None,
+            });
+        }
+        for d in guard.dynamic.values() {
+            let entrypoint = d
+                .script_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string());
+            let code = if include_code {
+                fs::read_to_string(&d.script_path).ok()
+            } else {
+                None
+            };
+            out.push(DetailedToolInfo {
+                definition: d.definition.clone(),
+                origin: "forged".to_string(),
+                runtime: Some(d.runtime.clone()),
+                upstream_name: None,
+                entrypoint,
+                code,
+            });
+        }
+        for u in guard.upstream.values() {
+            out.push(DetailedToolInfo {
+                definition: u.definition.clone(),
+                origin: "upstream".to_string(),
+                runtime: None,
+                upstream_name: Some(u.upstream_name.clone()),
+                entrypoint: None,
+                code: None,
+            });
+        }
+        out
     }
 
     pub fn list_dynamic(&self) -> Vec<DynamicTool> {
@@ -95,6 +168,15 @@ impl ToolRegistry {
         (guard.builtin.len(), guard.dynamic.len())
     }
 
+    pub fn counts_detailed(&self) -> (usize, usize, usize) {
+        let guard = self.state.read().unwrap();
+        (
+            guard.builtin.len(),
+            guard.dynamic.len(),
+            guard.upstream.len(),
+        )
+    }
+
     pub fn lookup(&self, name: &str) -> Option<ToolLookup> {
         let guard = self.state.read().unwrap();
         if let Some(b) = guard.builtin.get(name) {
@@ -103,7 +185,51 @@ impl ToolRegistry {
         if let Some(d) = guard.dynamic.get(name) {
             return Some(ToolLookup::Dynamic(d.clone()));
         }
+        if let Some(u) = guard.upstream.get(name) {
+            return Some(ToolLookup::Upstream(u.clone()));
+        }
         None
+    }
+
+    /// Replaces all registered tools belonging to `upstream_name` and broadcasts
+    /// `RegistryEvent::ToolsChanged` if the set changed.
+    pub fn set_upstream_tools(&self, upstream_name: &str, tools: Vec<UpstreamTool>) -> bool {
+        let changed = {
+            let mut guard = self.state.write().unwrap();
+            let prev: BTreeMap<String, UpstreamTool> = guard
+                .upstream
+                .iter()
+                .filter(|(_, u)| u.upstream_name == upstream_name)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+
+            guard
+                .upstream
+                .retain(|_, u| u.upstream_name != upstream_name);
+
+            let mut next_slice: BTreeMap<String, UpstreamTool> = BTreeMap::new();
+            for tool in tools {
+                if guard.builtin.contains_key(&tool.definition.name)
+                    || guard.dynamic.contains_key(&tool.definition.name)
+                {
+                    tracing::warn!(
+                        "skipping upstream tool '{}' from '{}' due to name collision",
+                        tool.definition.name,
+                        upstream_name
+                    );
+                    continue;
+                }
+                next_slice.insert(tool.definition.name.clone(), tool.clone());
+                guard.upstream.insert(tool.definition.name.clone(), tool);
+            }
+
+            prev != next_slice
+        };
+
+        if changed {
+            let _ = self.tx.send(RegistryEvent::ToolsChanged);
+        }
+        changed
     }
 
     /// Scans `tools_dir` for `*.toml` manifests, validates them, preserves previous valid

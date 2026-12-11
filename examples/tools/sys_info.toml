@@ -1,0 +1,12 @@
+name = "sys_info"
+description = "Report host OS, architecture, CPU count, load average, and workspace disk usage."
+runtime = "python3"
+entrypoint = "sys_info.py"
+timeout_ms = 5000
+
+[input_schema]
+type = "object"
+
+[input_schema.properties.path]
+type = "string"
+description = "Optional path for disk usage check (default current directory)."

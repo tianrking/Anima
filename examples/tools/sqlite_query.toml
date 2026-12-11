@@ -1,0 +1,25 @@
+name = "sqlite_query"
+description = "Read-only SQLite inspector supporting listing tables, inspecting schema, and running SELECT/PRAGMA queries."
+runtime = "python3"
+entrypoint = "sqlite_query.py"
+timeout_ms = 10000
+
+[input_schema]
+type = "object"
+required = ["db_path"]
+
+[input_schema.properties.db_path]
+type = "string"
+description = "Path to the SQLite database file."
+
+[input_schema.properties.mode]
+type = "string"
+description = "Operation mode: 'tables', 'schema', or 'query' (default 'tables')."
+
+[input_schema.properties.sql]
+type = "string"
+description = "Read-only SELECT/PRAGMA/EXPLAIN query when mode='query'."
+
+[input_schema.properties.limit]
+type = "integer"
+description = "Max rows to return (default 50, max 200)."

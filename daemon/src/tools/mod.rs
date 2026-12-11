@@ -1,6 +1,7 @@
 pub mod exec;
 pub mod forge;
 pub mod fs;
+pub mod search;
 
 use serde_json::Value;
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 use crate::config::AnimaConfig;
 use crate::registry::{ToolDefinition, ToolLookup, ToolRegistry};
 use crate::sandbox::{CommandGuard, PathSandbox};
+use crate::upstream::UpstreamManager;
 
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
@@ -39,11 +41,13 @@ pub struct ToolContext {
     pub command_guard: Arc<CommandGuard>,
     pub registry: ToolRegistry,
     pub tools_dir: PathBuf,
+    pub upstream_manager: Arc<UpstreamManager>,
 }
 
 pub fn builtin_definitions() -> Vec<ToolDefinition> {
     let mut defs = Vec::new();
     defs.extend(fs::definitions());
+    defs.extend(search::definitions());
     defs.extend(exec::definitions());
     defs.extend(forge::definitions());
     defs
@@ -67,6 +71,8 @@ pub async fn dispatch_tool_call(
             "list_dir" => fs::list_dir(ctx, arguments).await,
             "move_file" => fs::move_file(ctx, arguments).await,
             "delete_file" => fs::delete_file(ctx, arguments).await,
+            "search_code" => search::search_code(ctx, arguments).await,
+            "find_files" => search::find_files(ctx, arguments).await,
             "exec_command" => exec::exec_command(ctx, arguments).await,
             "forge_tool" => forge::forge_tool(ctx, arguments).await,
             "unforge_tool" => forge::unforge_tool(ctx, arguments).await,
@@ -74,5 +80,10 @@ pub async fn dispatch_tool_call(
             _ => anyhow::bail!("unhandled built-in tool: {name}"),
         },
         ToolLookup::Dynamic(tool) => forge::execute_dynamic_tool(ctx, &tool, arguments).await,
+        ToolLookup::Upstream(u) => {
+            ctx.upstream_manager
+                .call_tool(&u.upstream_name, &u.original_name, arguments)
+                .await
+        }
     }
 }

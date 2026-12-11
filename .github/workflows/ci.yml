@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Rust tests & release build
+        working-directory: daemon
+        run: |
+          cargo test
+          cargo build --release
+
+      - name: Extension audit, type-check, test & build
+        working-directory: extension
+        run: |
+          pnpm install
+          pnpm audit --audit-level=moderate
+          pnpm type-check
+          pnpm test
+          pnpm build
+
+      - name: Cross-stack E2E verification
+        run: node scripts/verify-e2e.mjs

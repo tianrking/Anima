@@ -1,0 +1,17 @@
+name = "port_check"
+description = "Check whether a TCP host:port is reachable, or inspect local listening ports."
+runtime = "python3"
+entrypoint = "port_check.py"
+timeout_ms = 10000
+
+[input_schema]
+type = "object"
+required = ["port"]
+
+[input_schema.properties.host]
+type = "string"
+description = "Target hostname or IP (default 127.0.0.1)."
+
+[input_schema.properties.port]
+type = "integer"
+description = "TCP port number (1-65535)."

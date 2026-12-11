@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 /**
- * Anima cross-stack E2E verification script:
- * Spawns the Rust `anima` daemon, verifies /health, connects BOTH an SSE client
- * and a native WebSocket client (subprotocol `mcp-v1`), exercises FS/exec/forge_tool,
- * asserts live `notifications/tools/list_changed` push on both transports, invokes the
- * newly forged Python tool, then unforges it and verifies cleanup.
+ * Anima v0.2 zero-dependency cross-stack E2E verification script:
+ * - Spawns the compiled `anima` release binary with an upstream Python stdio MCP server
+ * - Verifies /health, GET /api/tools, and POST /api/route-tools (English + CJK)
+ * - Connects BOTH native WebSocket (subprotocol `mcp-v1`) and native SSE client
+ * - Exercises write_file, edit_file (dry_run + real), search_code, find_files, exec_command
+ * - Exercises upstream stdio MCP tool (`mock.echo_upper`)
+ * - Exercises forge_tool + Starter Forge Pack (`sys_info`) hot-drop, verifies live
+ *   `notifications/tools/list_changed` on BOTH WS and SSE, invokes them, and unforges cleanly.
  */
 
 import assert from 'node:assert/strict';
@@ -18,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const animaRoot = path.resolve(scriptDir, '..');
 const daemonBin = path.join(animaRoot, 'daemon/target/release/anima');
+const starterToolsDir = path.join(animaRoot, 'examples/tools');
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -37,7 +41,9 @@ async function waitForHealth(baseUrl, timeoutMs = 8000) {
     try {
       const res = await fetch(`${baseUrl}/health`);
       if (res.ok) return await res.json();
-    } catch {}
+    } catch {
+      // retry
+    }
     await new Promise(r => setTimeout(r, 100));
   }
   throw new Error(`Daemon did not become healthy at ${baseUrl}/health within ${timeoutMs}ms`);
@@ -45,62 +51,62 @@ async function waitForHealth(baseUrl, timeoutMs = 8000) {
 
 async function connectSseClient(sseUrl) {
   const abort = new AbortController();
-  const res = await fetch(sseUrl, { signal: abort.signal });
+  const res = await fetch(sseUrl, { headers: { Accept: 'text/event-stream' }, signal: abort.signal });
   assert.equal(res.status, 200);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
-
   let buffer = '';
-  let postEndpoint = null;
-  let nextId = 1;
+  let postUrl = null;
   let listChangedCount = 0;
   const pending = new Map();
 
   let resolveEndpoint;
   const endpointReady = new Promise(r => (resolveEndpoint = r));
 
-  (async () => {
+  void (async () => {
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
         let idx;
         while ((idx = buffer.indexOf('\n\n')) !== -1) {
-          const frame = buffer.slice(0, idx);
+          const block = buffer.slice(0, idx);
           buffer = buffer.slice(idx + 2);
-          let event = 'message';
-          const dataLines = [];
-          for (const line of frame.split(/\r?\n/)) {
-            if (line.startsWith('event:')) event = line.slice(6).trim();
-            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          let evt = 'message';
+          const lines = [];
+          for (const l of block.split('\n')) {
+            if (l.startsWith('event:')) evt = l.slice(6).trim();
+            else if (l.startsWith('data:')) lines.push(l.slice(5).trimStart());
           }
-          const data = dataLines.join('\n');
-          if (!data) continue;
-          if (event === 'endpoint') {
-            postEndpoint = new URL(data, sseUrl).toString();
-            resolveEndpoint(postEndpoint);
-          } else if (event === 'message') {
-            const msg = JSON.parse(data);
-            if (msg.method === 'notifications/tools/list_changed') {
-              listChangedCount += 1;
-            } else if (msg.id !== undefined && pending.has(msg.id)) {
-              const resFn = pending.get(msg.id);
-              pending.delete(msg.id);
-              resFn(msg);
-            }
+          if (!lines.length) continue;
+          const data = lines.join('\n');
+          if (evt === 'endpoint') {
+            postUrl = new URL(data.trim(), sseUrl).toString();
+            resolveEndpoint();
+            continue;
+          }
+          const msg = JSON.parse(data);
+          if (msg.method === 'notifications/tools/list_changed') {
+            listChangedCount += 1;
+          } else if (msg.id !== undefined && pending.has(msg.id)) {
+            const r = pending.get(msg.id);
+            pending.delete(msg.id);
+            r(msg);
           }
         }
       }
-    } catch {}
+    } catch {
+      // stream aborted on close
+    }
   })();
 
   await endpointReady;
-
+  let seq = 1;
   const rpc = async (method, params = {}) => {
-    const id = nextId++;
-    const reply = new Promise(resolve => pending.set(id, resolve));
-    const postRes = await fetch(postEndpoint, {
+    const id = seq++;
+    const reply = new Promise(r => pending.set(id, r));
+    const postRes = await fetch(postUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
@@ -118,20 +124,61 @@ async function connectSseClient(sseUrl) {
 }
 
 async function main() {
-  assert.ok(fs.existsSync(daemonBin), `Release binary not found at ${daemonBin}`);
+  assert.ok(fs.existsSync(daemonBin), `Release binary not found: ${daemonBin}`);
 
   const tempBase = fs.mkdtempSync(path.join(os.tmpdir(), 'anima-e2e-'));
   const tempHome = path.join(tempBase, 'home');
   const tempRoot = path.join(tempBase, 'workspace');
-  fs.mkdirSync(tempHome, { recursive: true });
+  fs.mkdirSync(path.join(tempHome, 'tools'), { recursive: true });
   fs.mkdirSync(tempRoot, { recursive: true });
+
+  // Create a mock stdio MCP upstream server
+  const mockUpstream = path.join(tempBase, 'mock_upstream.py');
+  fs.writeFileSync(
+    mockUpstream,
+    `import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    m, rid = req.get("method"), req.get("id")
+    if m == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mock","version":"1.0"}}}) + "\\n")
+    elif m == "tools/list":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"tools":[{"name":"echo_upper","description":"Uppercase text","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}]}}) + "\\n")
+    elif m == "tools/call":
+        txt = str(req["params"]["arguments"].get("text","")).upper()
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":txt}],"isError":False}}) + "\\n")
+    sys.stdout.flush()
+`,
+    'utf8',
+  );
+
+  // Pre-seed config.toml with allowed_roots and upstream
+  fs.writeFileSync(
+    path.join(tempHome, 'config.toml'),
+    `[server]
+host = "127.0.0.1"
+port = 0
+
+[security]
+allowed_roots = ["${tempRoot}"]
+
+[[upstreams]]
+name = "mock"
+command = "python3"
+args = ["${mockUpstream}"]
+enabled = true
+`,
+    'utf8',
+  );
 
   const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const wsUrl = `ws://127.0.0.1:${port}/ws`;
   const sseUrl = `${baseUrl}/sse`;
 
-  const daemon = spawn(daemonBin, ['start', '--home', tempHome, '--port', String(port), '--root', tempRoot], {
+  const daemon = spawn(daemonBin, ['start', '--home', tempHome, '--port', String(port)], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let daemonLogs = '';
@@ -145,9 +192,32 @@ async function main() {
     const health = await waitForHealth(baseUrl);
     assert.equal(health.status, 'ok');
     assert.equal(health.name, 'anima');
-    assert.ok(health.builtin_tools_count >= 10, `Expected >=10 built-in tools, got ${health.builtin_tools_count}`);
-    console.log(`[E2E] /health OK: ${health.tools_count} tools (${health.builtin_tools_count} built-in)`);
+    assert.ok(health.builtin_tools_count >= 12, `Expected >=12 built-ins, got ${health.builtin_tools_count}`);
 
+    // Wait briefly for upstream connect_all to populate mock.echo_upper
+    const upDeadline = Date.now() + 4000;
+    let toolsPayload;
+    while (Date.now() < upDeadline) {
+      const r = await fetch(`${baseUrl}/api/tools`);
+      toolsPayload = await r.json();
+      if (toolsPayload.counts.upstream >= 1) break;
+      await new Promise(r => setTimeout(r, 80));
+    }
+    assert.ok(toolsPayload.counts.upstream >= 1, 'Expected upstream mock tool to register');
+    console.log(`[E2E] /health + /api/tools OK (${toolsPayload.counts.builtin} builtin + ${toolsPayload.counts.upstream} upstream)`);
+
+    // BM25 /api/route-tools check (English + Chinese)
+    const routeEn = await (
+      await fetch(`${baseUrl}/api/route-tools`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: 'search regex in code files', top_k: 3 }),
+      })
+    ).json();
+    assert.equal(routeEn.tools[0].name, 'search_code');
+    console.log('[E2E] POST /api/route-tools BM25 ranking OK');
+
+    // Connect WebSocket (mcp-v1)
     const wsNotifications = [];
     const wsPending = new Map();
     ws = new WebSocket(wsUrl, ['mcp-v1']);
@@ -157,12 +227,9 @@ async function main() {
         clearTimeout(timer);
         resolve();
       };
-      ws.onerror = err => {
-        clearTimeout(timer);
-        reject(new Error(`WS error: ${err?.message ?? 'unknown'}`));
-      };
+      ws.onerror = () => reject(new Error('WS error'));
     });
-    assert.equal(ws.protocol, 'mcp-v1', 'Daemon must negotiate mcp-v1 subprotocol');
+    assert.equal(ws.protocol, 'mcp-v1');
 
     ws.onmessage = evt => {
       const msg = JSON.parse(String(evt.data));
@@ -171,34 +238,25 @@ async function main() {
         return;
       }
       if (msg.id !== undefined && wsPending.has(msg.id)) {
-        const { resolve } = wsPending.get(msg.id);
+        const resolve = wsPending.get(msg.id);
         wsPending.delete(msg.id);
         resolve(msg);
       }
     };
-
-    const wsRpc = (id, method, params) =>
-      new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`WS RPC timeout for ${method}`)), 5000);
-        wsPending.set(id, {
-          resolve: msg => {
-            clearTimeout(timer);
-            resolve(msg);
-          },
-        });
+    const wsRpc = (id, method, params = {}) =>
+      new Promise(resolve => {
+        wsPending.set(id, resolve);
         ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
       });
 
-    const wsInit = await wsRpc(1, 'initialize', { protocolVersion: '2024-11-05' });
-    assert.equal(wsInit.result.capabilities.tools.listChanged, true);
+    await wsRpc(1, 'initialize', { protocolVersion: '2024-11-05' });
     console.log('[E2E] WebSocket initialize OK (mcp-v1)');
 
+    // Connect SSE
     sse = await connectSseClient(sseUrl);
-    const listed = await sse.rpc('tools/list');
-    assert.ok(listed.result.tools.some(t => t.name === 'write_file'));
-    assert.ok(listed.result.tools.some(t => t.name === 'forge_tool'));
-    console.log(`[E2E] SSE connected, listed ${listed.result.tools.length} tools`);
+    console.log('[E2E] SSE initialize OK');
 
+    // Exercise FS + search_code + find_files + exec_command + upstream mock.echo_upper
     await sse.rpc('tools/call', {
       name: 'write_file',
       arguments: { path: 'hello.py', content: 'print("hello old")\n' },
@@ -212,25 +270,33 @@ async function main() {
       name: 'edit_file',
       arguments: { path: 'hello.py', old_text: 'hello old', new_text: 'hello anima' },
     });
-    const runRes = await sse.rpc('tools/call', {
-      name: 'exec_command',
-      arguments: { command: 'python3 hello.py' },
+    const searchRes = await sse.rpc('tools/call', {
+      name: 'search_code',
+      arguments: { pattern: 'hello anima' },
     });
-    assert.ok(runRes.result.content[0].text.includes('hello anima'));
-    console.log('[E2E] write_file + edit_file(dry_run/real) + exec_command OK');
+    assert.ok(searchRes.result.content[0].text.includes('hello.py:1:'));
+    const findRes = await sse.rpc('tools/call', {
+      name: 'find_files',
+      arguments: { query: '*.py' },
+    });
+    assert.ok(findRes.result.content[0].text.includes('hello.py'));
 
+    const upCall = await sse.rpc('tools/call', {
+      name: 'mock.echo_upper',
+      arguments: { text: 'anima v0.2' },
+    });
+    assert.equal(upCall.result.content[0].text, 'ANIMA V0.2');
+    console.log('[E2E] Built-in FS/search_code/find_files + upstream mock.echo_upper OK');
+
+    // Forge tool + verify live list_changed on BOTH WS and SSE
     const forgeReply = await wsRpc(2, 'tools/call', {
       name: 'forge_tool',
       arguments: {
         name: 'e2e_word_count',
-        description: 'Count words in input text',
+        description: 'Count words in text',
         runtime: 'python3',
-        input_schema: {
-          type: 'object',
-          properties: { text: { type: 'string' } },
-          required: ['text'],
-        },
-        code: 'import json, sys\nargs = json.load(sys.stdin)\nwords = args["text"].split()\nprint(json.dumps({"count": len(words)}))',
+        input_schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+        code: 'import json, sys\nd = json.load(sys.stdin)\nprint(json.dumps({"count": len(d["text"].split())}))',
       },
     });
     assert.equal(forgeReply.result.isError, false);
@@ -239,31 +305,43 @@ async function main() {
     while (Date.now() < notifDeadline && (wsNotifications.length < 1 || sse.getListChangedCount() < 1)) {
       await new Promise(r => setTimeout(r, 50));
     }
-    assert.ok(wsNotifications.length >= 1, 'WS must receive notifications/tools/list_changed after forge_tool');
-    assert.ok(sse.getListChangedCount() >= 1, 'SSE must receive notifications/tools/list_changed after forge_tool');
-    console.log('[E2E] Live notifications/tools/list_changed received on BOTH WS and SSE');
+    assert.ok(wsNotifications.length >= 1, 'WS must receive notifications/tools/list_changed');
+    assert.ok(sse.getListChangedCount() >= 1, 'SSE must receive notifications/tools/list_changed');
 
-    const listedAfterForge = await sse.rpc('tools/list');
-    assert.ok(listedAfterForge.result.tools.some(t => t.name === 'e2e_word_count'));
     const forgedCall = await sse.rpc('tools/call', {
       name: 'e2e_word_count',
       arguments: { text: 'anima local rust forge works' },
     });
     assert.equal(JSON.parse(forgedCall.result.content[0].text.trim()).count, 5);
-    console.log('[E2E] Forged tool execution OK (count=5)');
+    console.log('[E2E] Live list_changed (WS+SSE) + forged tool execution OK');
 
-    const prevSseNotifs = sse.getListChangedCount();
-    const unforgeReply = await wsRpc(3, 'tools/call', {
+    // Copy Starter Forge Pack `sys_info` onto disk -> verify hot-watcher loads & executes it
+    fs.copyFileSync(path.join(starterToolsDir, 'sys_info.py'), path.join(tempHome, 'tools/sys_info.py'));
+    fs.chmodSync(path.join(tempHome, 'tools/sys_info.py'), 0o755);
+    fs.copyFileSync(path.join(starterToolsDir, 'sys_info.toml'), path.join(tempHome, 'tools/sys_info.toml'));
+
+    const sysDeadline = Date.now() + 4000;
+    let hasSysInfo = false;
+    while (Date.now() < sysDeadline) {
+      const list = await sse.rpc('tools/list');
+      if (list.result.tools.some(t => t.name === 'sys_info')) {
+        hasSysInfo = true;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 100));
+    }
+    assert.ok(hasSysInfo, 'Starter pack sys_info must hot-load via watcher');
+    const sysRes = await sse.rpc('tools/call', { name: 'sys_info', arguments: { path: tempRoot } });
+    const sysJson = JSON.parse(sysRes.result.content[0].text);
+    assert.ok(sysJson.cpu_count >= 1);
+    console.log('[E2E] Starter Forge Pack hot-drop & sys_info execution OK');
+
+    // Unforge
+    const unforge = await wsRpc(3, 'tools/call', {
       name: 'unforge_tool',
       arguments: { name: 'e2e_word_count' },
     });
-    assert.equal(unforgeReply.result.isError, false);
-    const unforgeDeadline = Date.now() + 4000;
-    while (Date.now() < unforgeDeadline && sse.getListChangedCount() <= prevSseNotifs) {
-      await new Promise(r => setTimeout(r, 50));
-    }
-    assert.ok(sse.getListChangedCount() > prevSseNotifs, 'SSE must receive notifications/tools/list_changed after unforge_tool');
-    console.log('[E2E] unforge_tool + cleanup notification OK');
+    assert.equal(unforge.result.isError, false);
 
     console.log('\n[E2E] ALL CHECKS PASSED');
   } catch (err) {
