@@ -176,16 +176,15 @@ macOS（Apple Silicon / Intel）與 Linux（`x86_64` / `ARM64`）：
 curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
 ```
 
-Windows（PowerShell `x86_64` — 自動安裝至 `%LOCALAPPDATA%\Anima\bin` 並寫入使用者 `PATH`）：
+Windows（`x86_64` / `ARM64` PowerShell — 自動安裝至 `%LOCALAPPDATA%\Anima\bin` 並寫入使用者 `PATH`）：
 ```powershell
 irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
 ```
 
-**2. 一鍵匯入 `Anima Bridge` 瀏覽器擴充功能（免編譯 ZIP）：**
+**2. 一鍵匯入 `Anima Bridge` 瀏覽器擴充套件（Chrome / Firefox 免編譯）：**
 
-1. 從 **[Releases 頁面](https://github.com/tianrking/Anima/releases/latest)** 下載 **`anima-bridge-chrome.zip`** 並解壓縮到任意資料夾。
-2. 在 Chrome / Edge / Brave 開啟 `chrome://extensions/`，打開右上角 **開發人員模式**。
-3. 點擊 **載入未封裝項目**，選擇剛剛解壓出來的資料夾即可使用。
+- **Chrome / Edge / Brave / Arc**：從 **[Releases 頁面](https://github.com/tianrking/Anima/releases/latest)** 下載 **`anima-bridge-chrome.zip`** 並解壓，開啟 `chrome://extensions/`、打開 **開發人員模式**、點擊 **載入未封裝項目** 選擇解壓目錄。
+- **Firefox（121+ MV3）**：從 **[Releases 頁面](https://github.com/tianrking/Anima/releases/latest)** 下載 **`anima-bridge-firefox.xpi`**，開啟 `about:debugging#/runtime/this-firefox` 點擊 **載入暫時附加元件** 選擇 `.xpi`（或於 Firefox Developer Edition / Nightly 直接匯入安裝）。
 
 ---
 
@@ -197,11 +196,12 @@ cd anima/daemon
 cargo build --release --locked
 # 產物路徑：./target/release/anima（Windows 為 .\target\release\anima.exe）
 
-# 2. 編譯 Chrome 擴充功能
+# 2. 編譯 Chrome 與 Firefox 擴充套件
 cd ../extension
 pnpm install --frozen-lockfile
 pnpm build
-# 載入未封裝目錄：anima/extension/dist
+# Chrome/Edge/Brave：anima/extension/dist
+# Firefox：          anima/extension/dist-firefox
 ```
 
 ---

@@ -14,7 +14,21 @@ if ($Version -and $Version.Trim().Length -gt 0) {
   $BaseUrl = "https://github.com/$Repo/releases/latest/download"
 }
 
-$ArchiveName = 'anima-windows-x64.zip'
+$ArchRaw = ''
+try {
+  $ArchRaw = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+} catch {
+  $ArchRaw = ''
+}
+if (-not $ArchRaw -and $env:PROCESSOR_ARCHITECTURE) {
+  $ArchRaw = $env:PROCESSOR_ARCHITECTURE.ToLowerInvariant()
+}
+
+if ($ArchRaw -eq 'arm64' -or $ArchRaw -eq 'aarch64') {
+  $ArchiveName = 'anima-windows-arm64.zip'
+} else {
+  $ArchiveName = 'anima-windows-x64.zip'
+}
 $ZipUrl = "$BaseUrl/$ArchiveName"
 $SumsUrl = "$BaseUrl/SHA256SUMS.txt"
 
@@ -66,9 +80,11 @@ try {
   Write-Host "  1. Initialize workspace & start daemon:"
   Write-Host "       anima init --root C:\path\to\your\workspace"
   Write-Host "       anima start            # or: anima service install --root C:\path\to\your\workspace"
-  Write-Host "  2. Download Chrome Extension ZIP (zero build needed):"
-  Write-Host "       https://github.com/$Repo/releases/latest/download/anima-bridge-chrome.zip"
-  Write-Host "     Unzip and load via chrome://extensions/ -> Developer mode -> Load unpacked."
+  Write-Host "  2. Download ready-to-load browser extension packages (zero build needed):"
+  Write-Host "       Chrome / Edge / Brave : https://github.com/$Repo/releases/latest/download/anima-bridge-chrome.zip"
+  Write-Host "       Firefox (121+ MV3)    : https://github.com/$Repo/releases/latest/download/anima-bridge-firefox.xpi"
+  Write-Host "     Chrome: unzip -> chrome://extensions/ -> Developer mode -> Load unpacked."
+  Write-Host "     Firefox: about:debugging#/runtime/this-firefox -> Load Temporary Add-on -> select .xpi."
 } finally {
   if (Test-Path $TmpDir) {
     Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue

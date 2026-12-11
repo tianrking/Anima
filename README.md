@@ -176,16 +176,15 @@ macOS (Apple Silicon / Intel) & Linux (`x86_64` / `ARM64`):
 curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
 ```
 
-Windows (PowerShell `x86_64` — installs to `%LOCALAPPDATA%\Anima\bin` and updates user `PATH`):
+Windows (`x86_64` / `ARM64` PowerShell — installs to `%LOCALAPPDATA%\Anima\bin` and updates user `PATH`):
 ```powershell
 irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
 ```
 
-**2. Load `Anima Bridge` Chrome Extension (ready-to-use ZIP):**
+**2. Load `Anima Bridge` Browser Extension (zero build needed):**
 
-1. Download **`anima-bridge-chrome.zip`** from **[Releases](https://github.com/tianrking/Anima/releases/latest)** and extract it to a folder.
-2. Open `chrome://extensions/` in Chrome / Edge / Brave and enable **Developer mode**.
-3. Click **Load unpacked** and select the extracted folder.
+- **Chrome / Edge / Brave / Arc**: Download **`anima-bridge-chrome.zip`** from **[Releases](https://github.com/tianrking/Anima/releases/latest)**, unzip it, open `chrome://extensions/`, enable **Developer mode**, and click **Load unpacked**.
+- **Firefox (121+ MV3)**: Download **`anima-bridge-firefox.xpi`** from **[Releases](https://github.com/tianrking/Anima/releases/latest)**, open `about:debugging#/runtime/this-firefox` &rarr; **Load Temporary Add-on** (or install directly in Firefox Developer Edition / Nightly).
 
 ---
 
@@ -197,11 +196,12 @@ cd anima/daemon
 cargo build --release --locked
 # Binary path: ./target/release/anima (Windows: .\target\release\anima.exe)
 
-# 2. Build Chrome extension
+# 2. Build Chrome & Firefox extensions
 cd ../extension
 pnpm install --frozen-lockfile
 pnpm build
-# Load unpacked folder: anima/extension/dist
+# Chrome/Edge/Brave: anima/extension/dist
+# Firefox:           anima/extension/dist-firefox
 ```
 
 ---

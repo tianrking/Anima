@@ -2,12 +2,15 @@ import { build } from 'vite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { toFirefoxManifest } from './src/shared/manifest.ts';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(rootDir, 'dist');
+const firefoxDistDir = path.join(rootDir, 'dist-firefox');
 const publicDir = path.join(rootDir, 'public');
 
 fs.rmSync(distDir, { recursive: true, force: true });
+fs.rmSync(firefoxDistDir, { recursive: true, force: true });
 fs.mkdirSync(distDir, { recursive: true });
 
 // 1. Background Service Worker (self-contained ES module)
@@ -74,11 +77,20 @@ await build({
   },
 });
 
-// 4. Copy manifest.json and icons
+// 4. Copy manifest.json and icons for Chrome / Edge / Brave
 fs.cpSync(publicDir, distDir, { recursive: true });
 
-console.log('[Anima Bridge] Built dist/ cleanly:');
-console.log('  - dist/manifest.json');
-console.log('  - dist/background.js (ESM)');
-console.log('  - dist/content.js (IIFE)');
-console.log('  - dist/popup/index.html');
+// 5. Generate Firefox MV3 bundle in dist-firefox/
+fs.cpSync(distDir, firefoxDistDir, { recursive: true });
+const chromeManifest = JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.json'), 'utf8'));
+const firefoxManifest = toFirefoxManifest(chromeManifest);
+fs.writeFileSync(
+  path.join(firefoxDistDir, 'manifest.json'),
+  `${JSON.stringify(firefoxManifest, null, 2)}\n`,
+  'utf8',
+);
+
+console.log('[Anima Bridge] Built Chrome (dist/) and Firefox (dist-firefox/) cleanly:');
+console.log('  - dist/manifest.json (Chrome MV3 service_worker)');
+console.log('  - dist-firefox/manifest.json (Firefox MV3 scripts + gecko id)');
+console.log('  - background.js (ESM), content.js (IIFE), popup/index.html');
