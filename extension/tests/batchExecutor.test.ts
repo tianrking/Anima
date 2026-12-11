@@ -33,11 +33,15 @@ test('executeBatchCalls runs calls concurrently and preserves call order in comb
   assert.ok(combinedMessage.indexOf('id="c1"') < combinedMessage.indexOf('id="c2"'));
 });
 
-test('shouldAutoSendAfterInsert allows empty drafts and appended drafts, blocks overwritten user edits', () => {
+test('auto-send tolerates editor line breaks and requires the complete result in an empty composer', () => {
   const inserted = '<anima_result id="c1" name="read_file" status="ok">\nok\n</anima_result>';
+  const editorText = inserted.replaceAll('\n', '\r\n\r\n');
   assert.equal(shouldAutoSendAfterInsert('', inserted, inserted), true);
-  assert.equal(shouldAutoSendAfterInsert('my note', `my note\n\n${inserted}`, inserted), true);
-  assert.equal(shouldAutoSendAfterInsert('draft before', `user changed ${inserted}`, inserted), false);
+  assert.equal(shouldAutoSendAfterInsert('', editorText, inserted), true);
+  assert.equal(shouldAutoSendAfterInsert('my note', 'my note\n\n' + inserted, inserted), false);
+  assert.equal(shouldAutoSendAfterInsert('', 'my note\n' + inserted, inserted), false);
+  assert.equal(shouldAutoSendAfterInsert('', inserted.replace('ok\n', 'edited\n'), inserted), false);
+  assert.equal(shouldAutoSendAfterInsert('', '', ''), false);
 });
 
 test('formatAuthorizedCapabilityResult formats newly authorized roots and tools', () => {

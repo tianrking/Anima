@@ -1,6 +1,6 @@
 import type { ParsedToolCall } from './types.ts';
 
-const ANIMA_CALL_RE = /<anima_call\b([^>]*)>([\s\S]*?)<\/anima_call>/gi;
+const ANIMA_CALL_RE = /<\s*anima_call\b([^>]*)>([\s\S]*?)<\s*\/\s*anima_call\s*>/gi;
 const INSTRUCTION_BLOCK_RE = /\[Anima Local MCP Tools\][\s\S]*?(?=\n\n[^\s-]|$)/gi;
 
 function extractAttr(attrs: string, key: string): string | undefined {

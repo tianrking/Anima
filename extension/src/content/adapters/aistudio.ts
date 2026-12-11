@@ -211,16 +211,16 @@ export const aiStudioAdapter: SiteAdapter = {
     }
     return false;
   },
-  clickSendAsync: async timeoutMs => {
+  clickSendAsync: async (timeoutMs, canSend = () => true) => {
     const clicked = await pollUntil(() => {
-      if (isAiStudioGenerating()) return false;
+      if (!canSend() || isAiStudioGenerating()) return false;
       const btn = findAiStudioSendButton();
       if (!isButtonEnabled(btn)) return false;
       btn!.click();
       return true;
     }, timeoutMs);
     if (clicked) return true;
-    if (!isAiStudioAppsRoute()) {
+    if (canSend() && !isAiStudioGenerating() && !isAiStudioAppsRoute()) {
       return dispatchCtrlOrMetaEnter(findAiStudioInput());
     }
     return false;

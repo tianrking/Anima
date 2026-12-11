@@ -22,9 +22,8 @@ const GEMINI_COMPOSER_ROOT_SELECTOR =
   '.input-area-container, .chat-input-container, .input-area, .text-input-field, input-area-v2, form';
 
 const GEMINI_MESSAGE_SELECTORS = [
-  'model-response message-content',
-  '.model-response-text',
   'model-response',
+  '.model-response-text',
 ];
 
 const SEND_ICON_NAMES = new Set(['send', 'arrow_upward', 'arrow_upward_alt', 'north', 'paper_plane']);
@@ -103,40 +102,28 @@ function findGeminiInput(): Element | null {
   return null;
 }
 
-function findGeminiComposerRoot(input: Element | null): ParentNode {
-  if (input) {
-    const root = input.closest(GEMINI_COMPOSER_ROOT_SELECTOR);
-    if (root) return root;
-  }
-  return document.querySelector(GEMINI_COMPOSER_ROOT_SELECTOR) ?? document;
-}
-
-function findGeminiSendButton(): HTMLButtonElement | null {
-  const root = findGeminiComposerRoot(findGeminiInput());
-  for (const btn of root.querySelectorAll('button')) {
-    if (!isElementVisible(btn)) continue;
-    const role = classifyGeminiButtonIconOrLabel(
-      extractMaterialIconName(btn),
-      btn.getAttribute('aria-label') ?? btn.getAttribute('mattooltip') ?? '',
-      btn.className,
-    );
-    if (role === 'send') return btn;
+function findGeminiComposerButton(role: 'send' | 'stop'): HTMLButtonElement | null {
+  let root = findGeminiInput()?.closest(GEMINI_COMPOSER_ROOT_SELECTOR);
+  while (root) {
+    for (const btn of root.querySelectorAll('button')) {
+      if (!isElementVisible(btn) || btn.getClientRects().length === 0) continue;
+      const buttonRole = classifyGeminiButtonIconOrLabel(
+        extractMaterialIconName(btn),
+        btn.getAttribute('aria-label') ?? btn.getAttribute('mattooltip') ?? '',
+        btn.className,
+      );
+      if (buttonRole === role) return btn;
+    }
+    root = root.parentElement?.closest(GEMINI_COMPOSER_ROOT_SELECTOR);
   }
   return null;
 }
 
 function isGeminiGeneratingNow(): boolean {
-  const root = findGeminiComposerRoot(findGeminiInput());
-  for (const btn of root.querySelectorAll('button')) {
-    if (!isElementVisible(btn)) continue;
-    const role = classifyGeminiButtonIconOrLabel(
-      extractMaterialIconName(btn),
-      btn.getAttribute('aria-label') ?? '',
-      btn.className,
-    );
-    if (role === 'stop') return true;
-  }
-  return Boolean(document.querySelector('button.stop-button:not([hidden])'));
+  if (findGeminiComposerButton('stop')) return true;
+  return Array.from(document.querySelectorAll('button.stop-button')).some(
+    btn => isElementVisible(btn) && btn.getClientRects().length > 0,
+  );
 }
 
 const GEMINI_INLINE_ANCHOR_SELECTORS = [
@@ -153,6 +140,15 @@ const GEMINI_DROP_ZONES = [
   '.ql-editor',
   '.chat-input-container',
 ];
+
+function getLatestGeminiAssistantMessage(): { source: Element; text: string } | null {
+  for (const selector of GEMINI_MESSAGE_SELECTORS) {
+    const source = Array.from(document.querySelectorAll(selector)).pop();
+    if (!source) continue;
+    return { source, text: readTextExcludingThoughts(source) };
+  }
+  return null;
+}
 
 export const geminiAdapter: SiteAdapter = {
   id: 'gemini',
@@ -171,34 +167,35 @@ export const geminiAdapter: SiteAdapter = {
     }),
   getInlineAnchor: () => findFirstVisible(GEMINI_INLINE_ANCHOR_SELECTORS),
   clickSend: () => {
-    const btn = findGeminiSendButton();
+    const btn = findGeminiComposerButton('send');
     if (!isButtonEnabled(btn)) return false;
     btn!.click();
     return true;
   },
-  clickSendAsync: timeoutMs =>
-    pollUntil(() => {
-      if (isGeminiGeneratingNow()) return false;
-      const btn = findGeminiSendButton();
+  clickSendAsync: (timeoutMs, canSend = () => true) => {
+    const started = Date.now();
+    let lastClick = 0;
+    return pollUntil(() => {
+      const generating = isGeminiGeneratingNow();
+      if (lastClick && (generating || !readEditor(findGeminiInput()).trim())) return true;
+
+      // The button may be enabled before Gemini has accepted Quill's input.
+      // Give the composer time to settle, and treat a click as an attempt only.
+      const now = Date.now();
+      const waiting = now - started < 300 || (lastClick > 0 && now - lastClick < 600);
+      if (waiting || generating || !canSend()) return false;
+
+      const btn = findGeminiComposerButton('send');
       if (!isButtonEnabled(btn)) return false;
+      lastClick = now;
       btn!.click();
-      return true;
-    }, timeoutMs),
+      return false;
+    }, timeoutMs);
+  },
+  getLatestAssistantMessage: getLatestGeminiAssistantMessage,
   getLatestAssistantTexts: () => {
-    const results: string[] = [];
-    for (const sel of GEMINI_MESSAGE_SELECTORS) {
-      const nodes = document.querySelectorAll(sel);
-      if (nodes.length > 0) {
-        nodes.forEach(node => {
-          const txt = readTextExcludingThoughts(node);
-          if (txt.includes('<anima_call')) {
-            results.push(txt);
-          }
-        });
-        if (results.length > 0) break;
-      }
-    }
-    return results;
+    const reply = getLatestGeminiAssistantMessage();
+    return reply ? [reply.text] : [];
   },
   isGenerating: isGeminiGeneratingNow,
 };

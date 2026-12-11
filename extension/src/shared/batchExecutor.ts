@@ -50,20 +50,17 @@ export async function executeBatchCalls(
 }
 
 /**
- * Prevents auto-sending if the user edited a manual draft while tool execution was in flight.
+ * Rich-text editors may add blank lines around block elements. Only send when
+ * the composer contains the complete result and was empty before insertion.
  */
 export function shouldAutoSendAfterInsert(
   inputBeforeInsert: string,
   inputAfterInsert: string,
   insertedText: string,
 ): boolean {
-  const cleanAfter = inputAfterInsert.trim();
-  const cleanInserted = insertedText.trim();
-  if (!cleanAfter.includes(cleanInserted)) return false;
-
-  const cleanBefore = inputBeforeInsert.trim();
-  if (!cleanBefore) return true;
-  return cleanAfter.startsWith(cleanBefore);
+  const normalize = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n{2,}/g, '\n').trim();
+  const expected = normalize(insertedText);
+  return !inputBeforeInsert.trim() && expected.length > 0 && normalize(inputAfterInsert) === expected;
 }
 
 /**

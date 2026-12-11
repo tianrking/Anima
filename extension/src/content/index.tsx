@@ -4,9 +4,25 @@ import { Sidebar } from './ui/Sidebar.tsx';
 import { ANIMA_SHADOW_CSS } from './ui/styles.ts';
 
 const HOST_ID = 'anima-bridge-shadow-host';
+const REPLACE_EVENT = 'anima-bridge-replace';
+
+function hasRuntimeContext(): boolean {
+  try {
+    return Boolean(chrome.runtime.getManifest());
+  } catch {
+    return false;
+  }
+}
 
 function mountAnimaBridge() {
-  if (document.getElementById(HOST_ID)) return;
+  const adapter = resolveSiteAdapter();
+  if (adapter.id === 'generic') return;
+
+  // Another injection of this build keeps the live mount. An invalidated mount
+  // disposes itself so the new context can take over the same document.
+  const existing = document.getElementById(HOST_ID);
+  existing?.dispatchEvent(new Event(REPLACE_EVENT));
+  if (existing?.isConnected) return;
 
   const host = document.createElement('div');
   host.id = HOST_ID;
@@ -20,8 +36,25 @@ function mountAnimaBridge() {
   const container = document.createElement('div');
   shadow.appendChild(container);
 
-  const adapter = resolveSiteAdapter();
-  createRoot(container).render(<Sidebar adapter={adapter} />);
+  const root = createRoot(container);
+  let disposed = false;
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    root.unmount();
+    host.remove();
+  }
+  host.addEventListener(REPLACE_EVENT, () => {
+    if (!hasRuntimeContext()) dispose();
+  });
+  function isActive() {
+    if (disposed || !host.isConnected) return false;
+    if (hasRuntimeContext()) return true;
+    queueMicrotask(dispose);
+    return false;
+  }
+
+  root.render(<Sidebar adapter={adapter} isActive={isActive} />);
 }
 
 if (document.readyState === 'loading') {

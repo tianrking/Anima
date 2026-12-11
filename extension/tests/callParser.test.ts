@@ -26,6 +26,15 @@ test('parses single and multiple <anima_call> blocks cleanly', () => {
   assert.deepEqual(calls[1].arguments, { pattern: 'route_tools' });
 });
 
+test('parses XML code blocks with whitespace between highlighted tags', () => {
+  const text = '< anima_call id = "c1" name = "list_dir" >\n{"max_depth": 2}\n< / anima_call >';
+  const [call] = parseAnimaCalls(text);
+  assert.equal(call.id, 'c1');
+  assert.equal(call.name, 'list_dir');
+  assert.deepEqual(call.arguments, { max_depth: 2 });
+  assert.equal(call.parseError, undefined);
+});
+
 test('flags invalid JSON arguments without crashing', () => {
   const calls = parseAnimaCalls('<anima_call id="bad" name="write_file">{broken json}</anima_call>');
   assert.equal(calls.length, 1);

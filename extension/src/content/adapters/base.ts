@@ -67,7 +67,8 @@ export function createSiteAdapter(spec: DeclarativeSiteSpec): SiteAdapter {
       }),
     getInlineAnchor: () => findFirstVisible(spec.inlineAnchorSelectors ?? []),
     clickSend: clickSendOnce,
-    clickSendAsync: timeoutMs => pollUntil(() => !isGeneratingNow() && clickSendOnce(), timeoutMs),
+    clickSendAsync: (timeoutMs, canSend = () => true) =>
+      pollUntil(() => canSend() && !isGeneratingNow() && clickSendOnce(), timeoutMs),
     getLatestAssistantTexts: () => {
       const results: string[] = [];
       for (const sel of spec.messageSelectors) {

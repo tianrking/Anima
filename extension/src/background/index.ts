@@ -77,6 +77,19 @@ async function saveSettings(patch: Partial<BridgeSettings>): Promise<BridgeSetti
   return settings;
 }
 
+async function restoreOpenChatTabs(): Promise<void> {
+  for (const { matches, js } of chrome.runtime.getManifest().content_scripts ?? []) {
+    if (!matches?.length || !js?.length) continue;
+    const tabs = await chrome.tabs.query({ url: matches });
+    await Promise.allSettled(tabs.flatMap(tab =>
+      tab.id === undefined ? [] : [chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: js,
+      })],
+    ));
+  }
+}
+
 async function broadcastSnapshot(): Promise<void> {
   const msg: RuntimeBroadcast = { type: 'ANIMA_STATE_UPDATED', snapshot };
   try {
@@ -401,15 +414,33 @@ async function handleMessage(msg: RuntimeRequest): Promise<unknown> {
   }
 }
 
-chrome.runtime.onMessage.addListener((msg: RuntimeRequest, _sender, sendResponse) => {
+function restoreBridge(): void {
+  void restoreOpenChatTabs().catch(error => console.warn('Anima could not restore chat tabs', error));
+}
+
+const runtime = chrome.runtime as typeof chrome.runtime & {
+  onExtensionLoaded?: { addListener(listener: (details: { reason: string }) => void): void };
+};
+runtime.onInstalled.addListener(restoreBridge);
+runtime.onExtensionLoaded?.addListener(({ reason }) => {
+  if (reason === 'reload' || reason === 'enable') restoreBridge();
+});
+
+chrome.runtime.onMessage.addListener((msg: RuntimeRequest, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('ANIMA_')) {
     return false;
   }
-  handleMessage(msg)
-    .then(res => sendResponse(res))
-    .catch(err =>
-      sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }),
-    );
+  if (msg.type === 'ANIMA_RECONNECT' && sender.url === chrome.runtime.getURL('popup/index.html')) {
+    restoreBridge();
+  }
+  void (async () => {
+    try {
+      await initialSettings;
+      sendResponse(await handleMessage(msg));
+    } catch (err) {
+      sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  })();
   return true;
 });
 
@@ -431,7 +462,8 @@ chrome.alarms.onAlarm.addListener(alarm => {
   })();
 });
 
+const initialSettings = loadSettings();
 void (async () => {
-  await loadSettings();
+  await initialSettings;
   await connectDaemon();
 })();

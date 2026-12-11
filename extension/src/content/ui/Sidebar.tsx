@@ -31,6 +31,7 @@ const ENABLED_STORAGE_KEY = 'anima.bridge.enabledTools';
 const KNOWN_STORAGE_KEY = 'anima.bridge.knownTools';
 
 type ActiveTab = 'tools' | 'activity' | 'settings';
+type SeenCalls = Map<string, 'history' | 'detected'>;
 
 function sendRuntime(req: RuntimeRequest): Promise<any> {
   return chrome.runtime.sendMessage(req);
@@ -42,9 +43,10 @@ function callSignature(call: ParsedToolCall): string {
 
 interface SidebarProps {
   adapter: SiteAdapter;
+  isActive: () => boolean;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<ActiveTab>('tools');
   const [snapshot, setSnapshot] = useState<DaemonSnapshot>({
@@ -58,7 +60,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
   });
   const [settings, setSettings] = useState<BridgeSettings>(DEFAULT_BRIDGE_SETTINGS);
   const [enabledTools, setEnabledTools] = useState<Set<string>>(new Set());
-  const [knownTools, setKnownTools] = useState<Set<string> | null>(null);
   const [search, setSearch] = useState('');
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -68,7 +69,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null);
 
-  const processedSignaturesRef = useRef<Set<string>>(new Set());
+  const processedSignaturesRef = useRef<SeenCalls>(new Map());
+  const processedRepliesRef = useRef(new WeakMap<Element, SeenCalls>());
+  const knownToolsRef = useRef<Set<string> | null>(null);
+  const settingsLoadedRef = useRef(false);
   const conversationKeyRef = useRef<string>(getConversationKey());
   const inlineChipRef = useRef<InlineChipController | null>(null);
   const insertInstructionsRef = useRef<() => void>(() => {});
@@ -84,16 +88,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     }, 3800);
   }, []);
 
+  const getAssistantBlocks = useCallback((): { text: string; seen: SeenCalls }[] => {
+    if (!adapter.getLatestAssistantMessage) {
+      return adapter.getLatestAssistantTexts().map(text => ({ text, seen: processedSignaturesRef.current }));
+    }
+    const reply = adapter.getLatestAssistantMessage();
+    if (!reply) return [];
+    let seen = processedRepliesRef.current.get(reply.source);
+    if (!seen) {
+      seen = new Map();
+      processedRepliesRef.current.set(reply.source, seen);
+    }
+    return [{ text: reply.text, seen }];
+  }, [adapter]);
+
   const seedExistingHistoryCalls = useCallback(() => {
-    const blocks = adapter.getLatestAssistantTexts();
-    for (const txt of blocks) {
-      for (const call of parseAnimaCalls(txt)) {
-        if (!call.parseError) {
-          processedSignaturesRef.current.add(callSignature(call));
-        }
+    for (const { text, seen } of getAssistantBlocks()) {
+      for (const call of parseAnimaCalls(text)) {
+        if (!call.parseError) seen.set(callSignature(call), 'history');
       }
     }
-  }, [adapter]);
+  }, [getAssistantBlocks]);
 
   const syncEnablementFromTools = useCallback(
     async (tools: AnimaTool[], isLiveUpdate: boolean) => {
@@ -108,7 +123,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
       );
       const storedKnown = Array.isArray(stored[KNOWN_STORAGE_KEY])
         ? new Set<string>(stored[KNOWN_STORAGE_KEY] as string[])
-        : knownTools;
+        : knownToolsRef.current;
 
       const { enabled, known, newlyAdded } = resolveToolEnablement(
         storedEnabled.size > 0 || storedKnown !== null ? storedEnabled : enabledRef.current,
@@ -117,7 +132,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
       );
 
       setEnabledTools(enabled);
-      setKnownTools(known);
+      knownToolsRef.current = known;
 
       await chrome.storage.local.set({
         [ENABLED_STORAGE_KEY]: [...enabled],
@@ -128,7 +143,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         showToast(`Hot-loaded: ${newlyAdded.join(', ')}`);
       }
     },
-    [knownTools, showToast],
+    [showToast],
   );
 
   // Initial load & broadcast listener
@@ -142,8 +157,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
           sendRuntime({ type: 'ANIMA_GET_STATE' }),
           sendRuntime({ type: 'ANIMA_GET_SETTINGS' }),
         ]);
-        if (!mounted) return;
+        if (!mounted || !isActive()) return;
         if (cfgRes?.ok && cfgRes.settings) {
+          settingsRef.current = cfgRes.settings;
+          settingsLoadedRef.current = true;
           setSettings(cfgRes.settings);
         }
         if (stateRes?.ok && stateRes.snapshot) {
@@ -156,23 +173,28 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     })();
 
     const listener = (msg: RuntimeBroadcast) => {
-      if (msg?.type === 'ANIMA_STATE_UPDATED' && msg.snapshot) {
+      if (isActive() && msg?.type === 'ANIMA_STATE_UPDATED' && msg.snapshot) {
         setSnapshot(msg.snapshot);
-        void syncEnablementFromTools(msg.snapshot.tools, true);
+        void syncEnablementFromTools(msg.snapshot.tools, true).catch(() => { isActive(); });
       }
     };
     chrome.runtime.onMessage.addListener(listener);
 
     return () => {
       mounted = false;
-      chrome.runtime.onMessage.removeListener(listener);
+      try {
+        chrome.runtime.onMessage.removeListener(listener);
+      } catch {
+        // Chrome has already removed the listener when the context was invalidated.
+      }
     };
-  }, [seedExistingHistoryCalls, syncEnablementFromTools]);
+  }, [isActive, seedExistingHistoryCalls, syncEnablementFromTools]);
 
   const insertAndMaybeSend = useCallback(
-    async (payloadText: string, tag?: string) => {
-      if (!settingsRef.current.autoInsert) return;
-      const before = adapter.getInputText();
+    async (payloadText: string, tag?: string, conversation = getConversationKey()) => {
+      const canDeliver = () =>
+        isActive() && adapter.isSameConversation(conversation, getConversationKey());
+      if (!canDeliver() || !settingsRef.current.autoInsert) return;
 
       let textToInsert = payloadText;
       const plan = prepareResultDelivery(payloadText, {
@@ -185,6 +207,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
           type: 'text/plain;charset=utf-8',
         });
         const attached = await adapter.attachFile(file);
+        if (!canDeliver()) return;
         if (attached) {
           textToInsert = plan.pointerText;
           showToast(
@@ -193,24 +216,34 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         }
       }
 
-      const inserted = adapter.insertText(textToInsert);
-      if (!inserted || !settingsRef.current.autoSend) return;
+      const before = adapter.getInputText();
+      if (!adapter.insertText(textToInsert)) {
+        showToast('Could not insert tool result. Open Activity to see it.');
+        return;
+      }
+      if (!settingsRef.current.autoSend) return;
 
-      const after = adapter.getInputText();
-      if (shouldAutoSendAfterInsert(before, after, textToInsert)) {
-        void adapter.clickSendAsync(2500);
-      } else {
-        showToast('Draft changed during run — auto-send skipped');
+      if (before.trim()) {
+        showToast('Result left in the composer. Review it before sending.');
+        return;
+      }
+
+      const canSend = () =>
+        canDeliver() && settingsRef.current.autoSend &&
+        shouldAutoSendAfterInsert(before, adapter.getInputText(), textToInsert);
+      const sent = await adapter.clickSendAsync(2500, canSend);
+      if (!sent && canDeliver()) {
+        showToast('Auto-send skipped. The result was inserted into the composer.');
       }
     },
-    [adapter, showToast],
+    [adapter, isActive, showToast],
   );
 
   const runBatchAndInsert = useCallback(
     async (calls: ParsedToolCall[]) => {
-      if (calls.length === 0) return;
+      if (!isActive() || calls.length === 0) return;
 
-      const convKeyAtStart = conversationKeyRef.current;
+      const convKeyAtStart = getConversationKey();
       setRecords(prev => [
         ...calls.map(c => ({
           id: c.id,
@@ -234,8 +267,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         };
       });
 
-      // Discard stale DOM insertion only if user navigated to a different conversation
-      if (!adapter.isSameConversation(convKeyAtStart, conversationKeyRef.current)) {
+      if (!isActive() || !adapter.isSameConversation(convKeyAtStart, getConversationKey())) {
         return;
       }
 
@@ -253,19 +285,21 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         }),
       );
 
-      await insertAndMaybeSend(combinedMessage, calls[0]?.name ?? 'batch');
+      await insertAndMaybeSend(combinedMessage, calls[0]?.name ?? 'batch', convKeyAtStart);
     },
-    [adapter, insertAndMaybeSend],
+    [adapter, insertAndMaybeSend, isActive],
   );
 
   const scanDomCalls = useCallback(
     (forceIncludeExisting = false) => {
+      if (!isActive() || !settingsLoadedRef.current) return;
       const currentKey = getConversationKey();
       if (currentKey !== conversationKeyRef.current) {
         const isFirstTurnMigration = adapter.isSameConversation(conversationKeyRef.current, currentKey);
         conversationKeyRef.current = currentKey;
         if (!isFirstTurnMigration) {
           processedSignaturesRef.current.clear();
+          processedRepliesRef.current = new WeakMap();
           setPendingCalls([]);
           setRecords([]);
           seedExistingHistoryCalls();
@@ -275,16 +309,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
 
       if (adapter.isGenerating()) return;
 
-      const blocks = adapter.getLatestAssistantTexts();
       const newlyDetected: ParsedToolCall[] = [];
-
-      for (const txt of blocks) {
-        const parsed = parseAnimaCalls(txt);
-        for (const call of parsed) {
-          if (call.parseError) continue;
-          const sig = callSignature(call);
-          if (!forceIncludeExisting && processedSignaturesRef.current.has(sig)) continue;
-          processedSignaturesRef.current.add(sig);
+      for (const { text, seen } of getAssistantBlocks()) {
+        for (const call of parseAnimaCalls(text)) {
+          const sig = call.parseError ? call.rawBlock : callSignature(call);
+          const previous = seen.get(sig);
+          const recheckingHistory = forceIncludeExisting &&
+            (!adapter.getLatestAssistantMessage || previous === 'history');
+          if (previous && !recheckingHistory) continue;
+          if (call.parseError) {
+            seen.set(sig, 'detected');
+            setRecords(prev => [{
+              id: call.id,
+              name: call.name,
+              arguments: call.arguments,
+              status: 'error',
+              resultText: call.parseError,
+              timestamp: Date.now(),
+            }, ...prev.filter(record => record.id !== call.id)]);
+            continue;
+          }
+          seen.set(sig, 'detected');
           newlyDetected.push(call);
         }
       }
@@ -321,7 +366,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         void runBatchAndInsert(autoBatch);
       }
     },
-    [adapter, runBatchAndInsert, seedExistingHistoryCalls],
+    [adapter, getAssistantBlocks, isActive, runBatchAndInsert, seedExistingHistoryCalls],
   );
 
   const syncInlineChip = useCallback(() => {
@@ -357,22 +402,29 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     };
   }, []);
 
-  // Observe assistant messages, inline anchor rerenders & SPA route changes
+  // Batch DOM mutations. The timer also checks the context when the page is idle.
   useEffect(() => {
-    const observer = new MutationObserver(() => {
-      scanDomCalls(false);
+    let frame: number | undefined;
+    const scan = () => {
+      frame = undefined;
+      if (!isActive()) return;
+      scanDomCalls();
       syncInlineChip();
-    });
+    };
+    const scheduleScan = () => {
+      frame ??= requestAnimationFrame(scan);
+    };
+    const observer = new MutationObserver(scheduleScan);
     observer.observe(document.body, { childList: true, subtree: true });
     const interval = setInterval(() => {
-      scanDomCalls(false);
-      syncInlineChip();
+      if (isActive()) scheduleScan();
     }, 1500);
     return () => {
       observer.disconnect();
       clearInterval(interval);
+      if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [scanDomCalls, syncInlineChip]);
+  }, [isActive, scanDomCalls, syncInlineChip]);
 
   const toggleTool = (name: string) => {
     setEnabledTools(prev => {
@@ -462,6 +514,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
   };
 
   const handleInsertInstructions = async () => {
+    if (!isActive()) return;
     let targetTools = snapshot.tools.filter(t => enabledTools.has(t.name));
     let routedQuery: string | undefined;
 
@@ -488,6 +541,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
       }
     }
 
+    if (!isActive()) return;
     const instructions = buildAnimaInstructions(targetTools, routedQuery);
     const ok = adapter.insertText(instructions);
     showToast(
@@ -665,18 +719,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
 
   if (!open) {
     return (
-      <button className="anima-fab" onClick={() => setOpen(true)}>
-        <span className={`anima-dot ${snapshot.status}`} />
-        <span>Anima</span>
-        <span style={{ opacity: 0.72, fontWeight: 500 }}>
-          ({enabledTools.size}/{snapshot.counts.total})
-        </span>
-        {totalPendingBadge > 0 && (
-          <span className="anima-badge forged">{totalPendingBadge} Auth</span>
+      <>
+        <button className="anima-fab" onClick={() => setOpen(true)}>
+          <span className={`anima-dot ${snapshot.status}`} />
+          <span>Anima</span>
+          <span style={{ opacity: 0.72, fontWeight: 500 }}>
+            ({enabledTools.size}/{snapshot.counts.total})
+          </span>
+          {totalPendingBadge > 0 && (
+            <span className="anima-badge forged">{totalPendingBadge} Auth</span>
+          )}
+        </button>
+        {toast && (
+          <div className="anima-toast anima-toast-floating" role="status">{toast}</div>
         )}
-      </button>
+      </>
     );
   }
+
 
   return (
     <div className="anima-drawer">
@@ -716,7 +776,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
       </div>
 
       <div className="anima-body">
-        {toast && <div className="anima-toast">{toast}</div>}
+        {toast && <div className="anima-toast" role="status">{toast}</div>}
         {snapshot.error && (
           <div className="anima-card" style={{ borderColor: 'rgba(244, 63, 94, 0.45)', color: '#fda4af' }}>
             {snapshot.error}

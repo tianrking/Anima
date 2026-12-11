@@ -263,6 +263,15 @@ export const ANIMA_SHADOW_CSS = `
   font-size: 12px;
 }
 
+.anima-toast-floating {
+  position: fixed;
+  right: 18px;
+  bottom: 68px;
+  z-index: 2147483645;
+  max-width: min(320px, calc(100vw - 36px));
+  background: #211938;
+}
+
 .anima-footer {
   padding: 10px 12px;
   background: #0f172a;

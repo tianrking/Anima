@@ -27,7 +27,8 @@ export interface SiteAdapter {
   attachFile(file: File): Promise<boolean>;
   getInlineAnchor(): Element | null;
   clickSend(): boolean;
-  clickSendAsync(timeoutMs?: number): Promise<boolean>;
+  clickSendAsync(timeoutMs?: number, canSend?: () => boolean): Promise<boolean>;
   getLatestAssistantTexts(): string[];
+  getLatestAssistantMessage?(): { source: Element; text: string } | null;
   isGenerating(): boolean;
 }
