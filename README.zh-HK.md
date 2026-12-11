@@ -165,45 +165,90 @@ sequenceDiagram
 
 ## 快速上手
 
-### 1. 安裝或編譯 Rust 守護行程（`anima`）
+### 方案 A — GitHub Releases 一鍵開箱安裝（免 Rust / 免 Node.js 環境）
 
-**一鍵安裝腳本（macOS / Linux）：**
+直接從 **[GitHub Releases](https://github.com/tianrking/Anima/releases/latest)** 取得跨平台預編譯二進位與即裝即用版 Chrome 擴充壓縮包：
 
+**1. 一鍵安裝 `anima` 守護行程（自動校驗 `SHA256SUMS.txt`）：**
+
+macOS（Apple Silicon / Intel）與 Linux（`x86_64` / `ARM64`）：
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
 ```
 
-**或從原始碼建置：**
+Windows（PowerShell `x86_64` — 自動安裝至 `%LOCALAPPDATA%\Anima\bin` 並寫入使用者 `PATH`）：
+```powershell
+irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
+```
+
+**2. 一鍵匯入 `Anima Bridge` 瀏覽器擴充功能（免編譯 ZIP）：**
+
+1. 從 **[Releases 頁面](https://github.com/tianrking/Anima/releases/latest)** 下載 **`anima-bridge-chrome.zip`** 並解壓縮到任意資料夾。
+2. 在 Chrome / Edge / Brave 開啟 `chrome://extensions/`，打開右上角 **開發人員模式**。
+3. 點擊 **載入未封裝項目**，選擇剛剛解壓出來的資料夾即可使用。
+
+---
+
+### 方案 B — 從原始碼編譯（適合開發與二次擴展）
 
 ```bash
+# 1. 編譯守護行程
 cd anima/daemon
-cargo build --release
+cargo build --release --locked
+# 產物路徑：./target/release/anima（Windows 為 .\target\release\anima.exe）
 
-# 初始化 ~/.anima/config.toml 與 ~/.anima/tools/
-./target/release/anima init --root /path/to/your/workspace
-
-# 可選：安裝系統開機常駐背景服務（macOS launchd / Linux systemd --user / Windows 工作排程器）
-./target/release/anima service install --root /path/to/your/workspace
-
-# 或於前景直接啟動（預設監聽 127.0.0.1:3006）
-./target/release/anima start
-
-# 健檢與服務狀態查看
-./target/release/anima doctor
-./target/release/anima service status
+# 2. 編譯 Chrome 擴充功能
+cd ../extension
+pnpm install --frozen-lockfile
+pnpm build
+# 載入未封裝目錄：anima/extension/dist
 ```
 
-### 2. 編譯並載入瀏覽器擴充功能（`Anima Bridge`）
+---
+
+### Daemon 完整 CLI 與啟動指令手冊
+
+| 指令與子命令 | 用途與常用參數 |
+| --- | --- |
+| `anima init` | 初始化 `~/.anima/config.toml` 與 `~/.anima/tools/`（`--root <目錄>` 可重複指定多個、`--home <目錄>`、`--force` 覆寫） |
+| `anima start` | 於前景啟動 HTTP/WS/SSE 閘道（`--port 3006`、`--root <目錄>` 臨時指定工作區、`--home <目錄>`） |
+| `anima service install` | 註冊並啟動作業系統開機自啟服務（macOS `launchd` / Linux `systemd --user` / Windows 工作排程器；支援 `--port`、`--root`、`--home`、`--dry-run`） |
+| `anima service status` | 檢查背景服務設定檔路徑、監聽埠與目前運行狀態（`--home <目錄>`） |
+| `anima service uninstall` | 停止並移除系統開機自啟背景服務（支援 `--dry-run`） |
+| `anima doctor` | 診斷 `config.toml`、`allowed_roots`、可用腳本直譯器（`python3`/`pwsh`）、外部 MCP 連線與已載入工具 |
+| `anima tools list` | 列出目前所有內建（`13` 個）、動態鍛造與外部工具（`--home <目錄>`） |
+| `anima logs` | 檢視 `~/.anima/logs/audit.jsonl` 最近審計紀錄（`--limit 30`、`--home <目錄>`） |
+
+**環境變數說明**：`ANIMA_HOME`（自訂狀態目錄，預設 `~/.anima`）、`ANIMA_INSTALL_DIR` / `ANIMA_VERSION`（安裝腳本自訂目錄與指定版本）、`RUST_LOG=debug`（輸出詳細除錯日誌）。
+
+**高頻啟動範例（直接複製貼上使用）：**
 
 ```bash
-cd anima/extension
-pnpm install
-pnpm build
+# 1. macOS / Linux — 授權單個或多個專案目錄並前景啟動
+anima init --root ~/Projects/app-a --root ~/Projects/app-b
+anima start
+
+# 2. 指定埠號 + 開啟 Debug 日誌（適合除錯與多實例）
+RUST_LOG=debug anima start --port 3007 --root ~/Projects/sandbox
+
+# 3. 預覽或安裝系統開機常駐背景服務（免開終端機視窗，重開機自動運行）
+anima service install --dry-run --root ~/Projects/app-a
+anima service install --root ~/Projects/app-a
+anima service status
 ```
 
-1. 在 Chrome 開啟 `chrome://extensions/` 並打開 **開發人員模式**。
-2. 點擊 **載入未封裝項目**，選擇 `anima/extension/dist`。
-3. 開啟 **Google Gemini**（`gemini.google.com`）或 **Google AI Studio**（`aistudio.google.com`，同時支援對話模式與 `/apps` Build 模式；亦支援 ChatGPT / Claude），點擊右下角 **Anima** 懸浮鈕並點擊 **Insert Tools**（預設連線 `ws://127.0.0.1:3006/ws`）。
+```powershell
+# Windows (PowerShell) — 初始化工作區、前景啟動或註冊工作排程器常駐服務
+anima init --root C:\Users\you\Projects\my-repo
+anima start
+# 或安裝為開機自動執行的背景排程任務（AnimaDaemon）：
+anima service install --root C:\Users\you\Projects\my-repo
+```
+
+### 連接瀏覽器並開始對話
+
+1. 確認守護行程已就緒（執行 `anima doctor` 或開啟 `http://127.0.0.1:3006/health`）。
+2. 開啟 **Google Gemini**（`gemini.google.com`）或 **Google AI Studio**（`aistudio.google.com`，同時支援對話模式與 `/apps` Build 模式；亦支援 ChatGPT / Claude），點擊右下角 **Anima** 懸浮鈕並點擊 **Insert Tools**（預設連線 `ws://127.0.0.1:3006/ws`）。
    - Gemini 與 AI Studio 適配層內建跨語系 Material 圖示識別、思考區塊（Thinking / Thought）過濾、`/apps` 右側 Monaco 編輯器防誤寫保護，以及首輪 URL 遷移（`/app` &rarr; `/app/<id>`、`/prompts/new_chat` &rarr; `/prompts/<id>`）對話狀態無縫延續。
    - 高危指令（`exec_command`、`delete_file`、`forge_tool`、`unforge_tool`）預設在 **Activity** 分頁暫停等待 **Approve & Run / Deny** 人工審批。
    - 動態鍛造工具支援在 **Tools** 分頁直接展開腳本原始碼並一鍵 **Unforge Tool**。

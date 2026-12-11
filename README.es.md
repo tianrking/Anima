@@ -165,45 +165,90 @@ Las 13 herramientas P0 integradas están estrictamente protegidas por `PathSandb
 
 ## Inicio Rápido
 
-### 1. Instalar o Compilar el Demonio Rust (`anima`)
+### Opción A — Instalación en 1 Clic desde GitHub Releases (Sin Rust / Sin Node.js)
 
-**Instalador rápido (macOS / Linux):**
+Descarga ejecutables listos para tu sistema operativo y el ZIP directo de la extensión Chrome desde **[GitHub Releases](https://github.com/tianrking/Anima/releases/latest)**:
 
+**1. Instalar el demonio `anima` (verificado con `SHA256SUMS.txt`):**
+
+macOS (Apple Silicon / Intel) y Linux (`x86_64` / `ARM64`):
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
 ```
 
-**O compilar desde el código fuente:**
+Windows (PowerShell `x86_64` — instala en `%LOCALAPPDATA%\Anima\bin` y lo agrega al `PATH` del usuario):
+```powershell
+irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
+```
+
+**2. Cargar la extensión `Anima Bridge` en Chrome (ZIP listo para usar):**
+
+1. Descarga **`anima-bridge-chrome.zip`** desde **[Releases](https://github.com/tianrking/Anima/releases/latest)** y descomprímelo.
+2. Abre `chrome://extensions/` en Chrome / Edge / Brave y activa el **Modo de desarrollador**.
+3. Haz clic en **Cargar descomprimida** y selecciona la carpeta extraída.
+
+---
+
+### Opción B — Compilar desde el Código Fuente
 
 ```bash
+# 1. Compilar demonio
 cd anima/daemon
-cargo build --release
+cargo build --release --locked
+# Binario: ./target/release/anima (Windows: .\target\release\anima.exe)
 
-# Inicializar ~/.anima/config.toml y ~/.anima/tools/
-./target/release/anima init --root /ruta/a/tu/proyecto
-
-# Opcional: instalar servicio de arranque automático (launchd en macOS / systemd --user en Linux / Programador de Tareas en Windows)
-./target/release/anima service install --root /ruta/a/tu/proyecto
-
-# O ejecutar en primer plano (por defecto: 127.0.0.1:3006)
-./target/release/anima start
-
-# Diagnóstico y estado del servicio
-./target/release/anima doctor
-./target/release/anima service status
+# 2. Compilar extensión Chrome
+cd ../extension
+pnpm install --frozen-lockfile
+pnpm build
+# Carpeta descomprimida: anima/extension/dist
 ```
 
-### 2. Compilar y Cargar `Anima Bridge` (Extensión Chrome)
+---
+
+### Guía Completa de Comandos CLI y Arranque del Demonio
+
+| Comando / Subcomando | Propósito y Flags Principales |
+| --- | --- |
+| `anima init` | Inicializa `~/.anima/config.toml` y `~/.anima/tools/` (`--root <DIR>` repetible, `--home <DIR>`, `--force`) |
+| `anima start` | Arranca la pasarela HTTP/WS/SSE en primer plano (`--port 3006`, `--root <DIR>` repetible, `--home <DIR>`) |
+| `anima service install` | Registra y arranca el servicio automático del sistema (`launchd` / `systemd --user` / Programador de Tareas Windows; acepta `--port`, `--root`, `--home`, `--dry-run`) |
+| `anima service status` | Muestra el archivo de definición, puerto escuchado y estado del servicio (`--home <DIR>`) |
+| `anima service uninstall` | Detiene y elimina el servicio automático del sistema (`--dry-run`) |
+| `anima doctor` | Diagnostica `config.toml`, `allowed_roots`, intérpretes disponibles (`python3`/`pwsh`), MCP externos y herramientas activas |
+| `anima tools list` | Lista todas las herramientas integradas (`13`), forjadas y activas (`--home <DIR>`) |
+| `anima logs` | Consulta el historial JSONL de auditoría (`~/.anima/logs/audit.jsonl`; `--limit 30`, `--home <DIR>`) |
+
+**Variables de Entorno**: `ANIMA_HOME` (sobreescribe `~/.anima`), `ANIMA_INSTALL_DIR` / `ANIMA_VERSION` (ajustes de instalador), `RUST_LOG=debug` (logs detallados).
+
+**Ejemplos Listos para Copiar:**
 
 ```bash
-cd anima/extension
-pnpm install
-pnpm build
+# 1. macOS / Linux — Uno o varios proyectos permitidos + arranque normal
+anima init --root ~/Projects/app-a --root ~/Projects/app-b
+anima start
+
+# 2. Puerto personalizado + modo debug
+RUST_LOG=debug anima start --port 3007 --root ~/Projects/sandbox
+
+# 3. Previsualizar o instalar arranque automático en segundo plano (launchd / systemd)
+anima service install --dry-run --root ~/Projects/app-a
+anima service install --root ~/Projects/app-a
+anima service status
 ```
 
-1. Abre `chrome://extensions/` y activa el **Modo de desarrollador**.
-2. Haz clic en **Cargar descomprimida** y selecciona `anima/extension/dist`.
-3. Abre **Google Gemini** (`gemini.google.com`) o **Google AI Studio** (`aistudio.google.com`, modo Chat y Build `/apps`; además de soporte secundario para ChatGPT / Claude), pulsa el botón flotante **Anima** y haz clic en **Insert Tools** (conexión predeterminada: `ws://127.0.0.1:3006/ws`).
+```powershell
+# Windows (PowerShell) — Inicializar espacio de trabajo, iniciar o registrar en Programador de Tareas
+anima init --root C:\Users\you\Projects\my-repo
+anima start
+# O registrar tarea automática al iniciar sesión ("AnimaDaemon"):
+anima service install --root C:\Users\you\Projects\my-repo
+```
+
+### Conectar Chrome y Empezar a Usar
+
+1. Comprueba que el demonio esté activo (`anima doctor` o `http://127.0.0.1:3006/health`).
+2. Abre **Google Gemini** (`gemini.google.com`) o **Google AI Studio** (`aistudio.google.com`, modo Chat y Build `/apps`; además de soporte secundario para ChatGPT / Claude), pulsa el botón flotante **Anima** y haz clic en **Insert Tools** (conexión predeterminada: `ws://127.0.0.1:3006/ws`).
    - Los adaptadores de Gemini y AI Studio usan detección agnóstica de idioma mediante iconos Material, filtran bloques de pensamiento (`thought`), protegen el editor Monaco en `/apps` y preservan el seguimiento al migrar la URL del primer turno (`/app` &rarr; `/app/<id>`, `/prompts/new_chat` &rarr; `/prompts/<id>`).
    - Las llamadas de alto riesgo (`exec_command`, `delete_file`, `forge_tool`, `unforge_tool`) esperan confirmación **Approve & Run / Deny** en la pestaña **Activity** por defecto.
    - Las herramientas forjadas muestran su código fuente en **Tools** con un botón **Unforge Tool**.

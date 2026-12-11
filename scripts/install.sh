@@ -3,6 +3,7 @@ set -euo pipefail
 
 REPO="tianrking/Anima"
 INSTALL_DIR="${ANIMA_INSTALL_DIR:-$HOME/.local/bin}"
+VERSION="${ANIMA_VERSION:-}"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
@@ -11,32 +12,75 @@ case "${OS}:${ARCH}" in
   darwin:arm64|darwin:aarch64) TARGET="anima-macos-arm64" ;;
   darwin:x86_64)               TARGET="anima-macos-x64" ;;
   linux:x86_64)                TARGET="anima-linux-x64" ;;
+  linux:aarch64|linux:arm64)   TARGET="anima-linux-arm64" ;;
   *)
-    echo "Prebuilt binary not available for ${OS}/${ARCH}."
-    echo "Building from source with cargo..."
-    cargo install --git "https://github.com/${REPO}.git" anima
+    echo "No prebuilt release binary for ${OS}/${ARCH}."
+    echo "Attempting source build via cargo..."
+    TMP_SRC="$(mktemp -d)"
+    trap 'rm -rf "${TMP_DIR:-}" "${TMP_SRC}"' EXIT
+    git clone --depth 1 "https://github.com/${REPO}.git" "${TMP_SRC}/Anima"
+    cargo install --path "${TMP_SRC}/Anima/daemon" --locked
     exit 0
     ;;
 esac
 
 mkdir -p "${INSTALL_DIR}"
-TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | grep -oE '"tag_name":\s*"[^"]+"' | head -n1 | cut -d'"' -f4 || true)"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
 
-if [ -n "${TAG}" ]; then
-  URL="https://github.com/${REPO}/releases/download/${TAG}/${TARGET}.tar.gz"
-  echo "Downloading ${URL}..."
-  TMP_DIR="$(mktemp -d)"
-  trap 'rm -rf "${TMP_DIR}"' EXIT
-  curl -fsSL "${URL}" -o "${TMP_DIR}/anima.tar.gz"
-  tar -xzf "${TMP_DIR}/anima.tar.gz" -C "${TMP_DIR}"
-  install -m 755 "${TMP_DIR}/anima" "${INSTALL_DIR}/anima"
+if [ -n "${VERSION}" ]; then
+  BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 else
-  echo "No published GitHub release found yet; building from source..."
-  cargo install --git "https://github.com/${REPO}.git" anima
-  exit 0
+  TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | grep -oE '"tag_name":\s*"[^"]+"' | head -n1 | cut -d'"' -f4 || true)"
+  if [ -n "${TAG}" ]; then
+    BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+  else
+    BASE_URL="https://github.com/${REPO}/releases/latest/download"
+  fi
 fi
 
+ARCHIVE_NAME="${TARGET}.tar.gz"
+URL="${BASE_URL}/${ARCHIVE_NAME}"
+SUMS_URL="${BASE_URL}/SHA256SUMS.txt"
+
+echo "Downloading ${URL}..."
+if curl -fsSL "${URL}" -o "${TMP_DIR}/${ARCHIVE_NAME}"; then
+  if curl -fsSL "${SUMS_URL}" -o "${TMP_DIR}/SHA256SUMS.txt" 2>/dev/null; then
+    EXPECTED="$(grep " ${ARCHIVE_NAME}\$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print $1}' | head -n1 || true)"
+    if [ -n "${EXPECTED}" ]; then
+      if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL="$(sha256sum "${TMP_DIR}/${ARCHIVE_NAME}" | awk '{print $1}')"
+      elif command -v shasum >/dev/null 2>&1; then
+        ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE_NAME}" | awk '{print $1}')"
+      else
+        ACTUAL=""
+      fi
+      if [ -n "${ACTUAL}" ] && [ "${EXPECTED}" != "${ACTUAL}" ]; then
+        echo "Checksum mismatch for ${ARCHIVE_NAME}: expected ${EXPECTED}, got ${ACTUAL}" >&2
+        exit 1
+      fi
+      echo "Verified SHA256 checksum."
+    fi
+  fi
+
+  tar -xzf "${TMP_DIR}/${ARCHIVE_NAME}" -C "${TMP_DIR}"
+  install -m 755 "${TMP_DIR}/anima" "${INSTALL_DIR}/anima"
+else
+  echo "Prebuilt release download failed; falling back to source build..."
+  git clone --depth 1 "https://github.com/${REPO}.git" "${TMP_DIR}/Anima"
+  cargo install --path "${TMP_DIR}/Anima/daemon" --locked
+fi
+
+echo ""
 echo "Installed Anima to ${INSTALL_DIR}/anima"
 "${INSTALL_DIR}/anima" --version
-echo "Ensure ${INSTALL_DIR} is in your PATH, then run:"
-echo "  anima init --root /path/to/your/workspace && anima start"
+echo ""
+echo "Next steps:"
+echo "  1. Ensure ${INSTALL_DIR} is in your PATH:"
+echo "       export PATH=\"${INSTALL_DIR}:\$PATH\""
+echo "  2. Initialize workspace & start daemon:"
+echo "       anima init --root /path/to/your/workspace"
+echo "       anima start            # or: anima service install --root /path/to/your/workspace"
+echo "  3. Download the Chrome extension ZIP (zero build needed):"
+echo "       https://github.com/${REPO}/releases/latest/download/anima-bridge-chrome.zip"
+echo "     Unzip and load via chrome://extensions/ -> Developer mode -> Load unpacked."

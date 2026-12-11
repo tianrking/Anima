@@ -60,7 +60,7 @@ enum Commands {
         #[command(subcommand)]
         action: ToolsCommands,
     },
-    /// Manage background OS autostart service (launchd on macOS / systemd --user on Linux)
+    /// Manage background OS autostart service (launchd / systemd --user / Windows Task Scheduler)
     Service {
         #[command(subcommand)]
         action: ServiceCommands,

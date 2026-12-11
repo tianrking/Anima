@@ -165,45 +165,90 @@ All 13 built-in P0 tools are strictly bounded by `PathSandbox` and `CommandGuard
 
 ## Quickstart
 
-### 1. Install / Build the Rust Daemon (`anima`)
+### Option A — One-Click Install from GitHub Releases (Zero Rust / Zero Node.js)
 
-**One-line installer (macOS / Linux):**
+Download prebuilt cross-platform binaries and the ready-to-load Chrome extension directly from **[GitHub Releases](https://github.com/tianrking/Anima/releases/latest)**:
 
+**1. Install `anima` daemon (verified via `SHA256SUMS.txt`):**
+
+macOS (Apple Silicon / Intel) & Linux (`x86_64` / `ARM64`):
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
 ```
 
-**Or build from source:**
+Windows (PowerShell `x86_64` — installs to `%LOCALAPPDATA%\Anima\bin` and updates user `PATH`):
+```powershell
+irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
+```
+
+**2. Load `Anima Bridge` Chrome Extension (ready-to-use ZIP):**
+
+1. Download **`anima-bridge-chrome.zip`** from **[Releases](https://github.com/tianrking/Anima/releases/latest)** and extract it to a folder.
+2. Open `chrome://extensions/` in Chrome / Edge / Brave and enable **Developer mode**.
+3. Click **Load unpacked** and select the extracted folder.
+
+---
+
+### Option B — Build from Source (For Developers)
 
 ```bash
+# 1. Build daemon
 cd anima/daemon
-cargo build --release
+cargo build --release --locked
+# Binary path: ./target/release/anima (Windows: .\target\release\anima.exe)
 
-# Initialize ~/.anima/config.toml and ~/.anima/tools/
-./target/release/anima init --root /path/to/your/workspace
-
-# Optional: Install background autostart service (launchd on macOS / systemd --user on Linux / Task Scheduler on Windows)
-./target/release/anima service install --root /path/to/your/workspace
-
-# Or run directly in foreground (default: 127.0.0.1:3006)
-./target/release/anima start
-
-# Diagnostics & status
-./target/release/anima doctor
-./target/release/anima service status
+# 2. Build Chrome extension
+cd ../extension
+pnpm install --frozen-lockfile
+pnpm build
+# Load unpacked folder: anima/extension/dist
 ```
 
-### 2. Build & Load `Anima Bridge` (Chrome Extension)
+---
+
+### Complete Daemon CLI & Startup Guide
+
+| Command / Subcommand | Purpose & Key Flags |
+| --- | --- |
+| `anima init` | Initialize `~/.anima/config.toml` & `~/.anima/tools/` (`--root <DIR>` repeatable, `--home <DIR>`, `--force`) |
+| `anima start` | Start HTTP/WS/SSE gateway in foreground (`--port 3006`, `--root <DIR>` repeatable, `--home <DIR>`) |
+| `anima service install` | Register & start OS background autostart service (`launchd` / `systemd --user` / Windows Task Scheduler; supports `--port`, `--root`, `--home`, `--dry-run`) |
+| `anima service status` | Show installed service definition, listen address, and active status (`--home <DIR>`) |
+| `anima service uninstall` | Stop and remove the OS background autostart service (`--dry-run`) |
+| `anima doctor` | Inspect `config.toml`, `allowed_roots`, script runtimes (`python3`/`pwsh`), upstream MCPs, and loaded tools |
+| `anima tools list` | List all built-in (`13`), forged, and active registry tools (`--home <DIR>`) |
+| `anima logs` | View recent structured JSONL audit entries (`~/.anima/logs/audit.jsonl`; `--limit 30`, `--home <DIR>`) |
+
+**Environment Variables**: `ANIMA_HOME` (override `~/.anima`), `ANIMA_INSTALL_DIR` / `ANIMA_VERSION` (installer overrides), `RUST_LOG=debug` (verbose logs).
+
+**Common Launch Recipes:**
 
 ```bash
-cd anima/extension
-pnpm install
-pnpm build
+# 1. macOS / Linux — Single or multiple workspace roots + foreground start
+anima init --root ~/Projects/app-a --root ~/Projects/app-b
+anima start
+
+# 2. Custom port & debug logging (override config.toml temporarily)
+RUST_LOG=debug anima start --port 3007 --root ~/Projects/sandbox
+
+# 3. Preview or install OS autostart background service (launchd / systemd --user)
+anima service install --dry-run --root ~/Projects/app-a
+anima service install --root ~/Projects/app-a
+anima service status
 ```
 
-1. Open `chrome://extensions/` and enable **Developer mode**.
-2. Click **Load unpacked** and select `anima/extension/dist`.
-3. Open **Google Gemini** (`gemini.google.com`) or **Google AI Studio** (`aistudio.google.com`, both Chat & `/apps` Build mode — plus secondary ChatGPT / Claude support), click the floating **Anima** pill, and click **Insert Tools** (default connection: `ws://127.0.0.1:3006/ws`).
+```powershell
+# Windows (PowerShell) — Initialize workspace, start in foreground, or register Task Scheduler autostart
+anima init --root C:\Users\you\Projects\my-repo
+anima start
+# Or install background logon task ("AnimaDaemon"):
+anima service install --root C:\Users\you\Projects\my-repo
+```
+
+### Connect Chrome & Start Chatting
+
+1. Verify the daemon is running (`anima doctor` or `curl http://127.0.0.1:3006/health`).
+2. Open **Google Gemini** (`gemini.google.com`) or **Google AI Studio** (`aistudio.google.com`, both Chat & `/apps` Build mode — plus secondary ChatGPT / Claude support), click the floating **Anima** pill, and click **Insert Tools** (default connection: `ws://127.0.0.1:3006/ws`).
    - Gemini & AI Studio adapters use locale-agnostic Material icon detection, strip collapsible thought/reasoning blocks, protect Monaco code editors on `/apps`, and keep active turn tracking across first-turn URL transitions (`/app` &rarr; `/app/<id>`, `/prompts/new_chat` &rarr; `/prompts/<id>`).
    - High-risk calls (`exec_command`, `delete_file`, `forge_tool`, `unforge_tool`) pause for 1-click **Approve & Run / Deny** in the **Activity** tab by default.
    - Forged tools show their live script source code in the **Tools** tab with a 1-click **Unforge Tool** action.

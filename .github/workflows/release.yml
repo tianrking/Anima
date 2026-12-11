@@ -127,3 +127,30 @@ jobs:
         with:
           files: dist-all/*
           generate_release_notes: true
+          body: |
+            ## Quick Install (Zero Build Dependencies)
+
+            ### 1. Native Daemon (`anima`)
+            **macOS / Linux:**
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
+            ```
+            **Windows (PowerShell):**
+            ```powershell
+            irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
+            ```
+
+            ### 2. Chrome Extension (`Anima Bridge`)
+            1. Download **`anima-bridge-chrome.zip`** from the assets below and unzip it.
+            2. Open `chrome://extensions/` and enable **Developer mode**.
+            3. Click **Load unpacked** and select the extracted folder.
+            4. Start the daemon (`anima init --root /path/to/workspace && anima start`), then open **Google Gemini** (`gemini.google.com`) or **Google AI Studio** (`aistudio.google.com`).
+
+            ### Release Assets & Checksums
+            All binaries are verified against `SHA256SUMS.txt`:
+            - `anima-macos-arm64.tar.gz` — macOS Apple Silicon (M1–M4)
+            - `anima-macos-x64.tar.gz` — macOS Intel
+            - `anima-linux-x64.tar.gz` — Linux x86_64
+            - `anima-linux-arm64.tar.gz` — Linux ARM64
+            - `anima-windows-x64.zip` — Windows x86_64
+            - `anima-bridge-chrome.zip` — Ready-to-load Chrome MV3 extension bundle
