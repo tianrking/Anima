@@ -241,6 +241,15 @@ node scripts/verify-e2e.mjs
 
 ---
 
+## 靈感與致謝
+
+雖然 `anima` Rust 守護行程與 `Anima Bridge` 擴充功能皆為從零獨立編寫（全倉庫 MIT 授權），但 Anima 的整體架構與互動思路深深借鏡並受啟發於以下兩個優秀的開源專案：
+
+- **[MCP-SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant)**（作者 `srbhptl39`）—— 開創了以瀏覽器擴充功能橋接本機 MCP 服務的範式，並確立了本機迴環 `SSE` / `WebSocket`（`mcp-v1`）傳輸協議與網頁 AI 串接的實作思路。
+- **[MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G)**（作者 `andrewngcanton-gif`）—— 啟發了多輪網頁 AI 對話的實戰體驗設計、精簡指令（Compact）壓縮策略、新發現工具預設自動啟用邏輯，以及針對 Gemini / Google AI Studio 的穩定工作流打磨。
+
+---
+
 ## 授權
 
 本專案採用 **[MIT License](LICENSE)** 釋出 &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com)。

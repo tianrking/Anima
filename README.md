@@ -241,6 +241,15 @@ node scripts/verify-e2e.mjs
 
 ---
 
+## Inspiration & Acknowledgments
+
+While both the `anima` Rust daemon and `Anima Bridge` extension are implemented 100% from scratch under the MIT License, Anima's architecture and workflow ideas were deeply inspired by two pioneering open-source projects:
+
+- **[MCP-SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant)** (by `srbhptl39`) — Pioneered the browser-extension-to-local-MCP bridge paradigm and local loopback `SSE` / `WebSocket` (`mcp-v1`) transport conventions for connecting Web AI interfaces to local tools.
+- **[MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G)** (by `andrewngcanton-gif`) — Inspired practical multi-turn Web AI ergonomics, compact tool instruction pruning, default auto-enablement of newly discovered tools, and refined Gemini / Google AI Studio workflows.
+
+---
+
 ## License
 
 Licensed under the **[MIT License](LICENSE)** &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com).

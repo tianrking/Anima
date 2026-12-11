@@ -241,6 +241,15 @@ node scripts/verify-e2e.mjs
 
 ---
 
+## Inspiración y Agradecimientos
+
+Aunque tanto el demonio Rust `anima` como la extensión `Anima Bridge` están implementados 100% desde cero bajo licencia MIT, el diseño y las ideas de flujo de trabajo de Anima se inspiraron en dos proyectos pioneros de código abierto:
+
+- **[MCP-SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant)** (por `srbhptl39`) — Pionero en el modelo de puente entre extensiones de navegador y servidores MCP locales, así como en las convenciones de transporte loopback `SSE` / `WebSocket` (`mcp-v1`).
+- **[MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G)** (por `andrewngcanton-gif`) — Inspiró la ergonomía práctica para conversaciones multiturno en Web AI, la compresión compacta de instrucciones de herramientas, la auto-activación por defecto de herramientas recién descubiertas y los flujos optimizados para Gemini / Google AI Studio.
+
+---
+
 ## Licencia
 
 Publicado bajo **[MIT License](LICENSE)** &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com).
