@@ -60,11 +60,20 @@ Funciona en **14 sitios de chat**: Gemini y Google AI Studio como ciudadanos de 
 
 ### 1. Instala el daemon
 
-**macOS / Linux** (Apple Silicon, Intel, `x86_64`, `ARM64`):
+**macOS / Linux** (Apple Silicon, Intel, `x86_64`, `ARM64`) — instala en `~/.local/bin`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
 ```
+
+Si aparece `anima: command not found`, es que `~/.local/bin` aún no está en tu `PATH` — el instalador no modifica tu perfil de shell. Añádelo una vez:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # o ~/.bashrc
+exec $SHELL
+```
+
+Antepón `ANIMA_INSTALL_DIR=/usr/local/bin` para instalar en una ruta que ya esté en el `PATH`, o `ANIMA_VERSION=v0.2.1` para fijar una versión concreta.
 
 **Windows** (`x86_64` / `ARM64`, instala en `%LOCALAPPDATA%\Anima\bin` y actualiza tu `PATH`):
 

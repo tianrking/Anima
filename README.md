@@ -60,11 +60,20 @@ Works on **14 chat sites** — Gemini and Google AI Studio are first-class, plus
 
 ### 1. Install the daemon
 
-**macOS / Linux** (Apple Silicon, Intel, `x86_64`, `ARM64`):
+**macOS / Linux** (Apple Silicon, Intel, `x86_64`, `ARM64`) — installs to `~/.local/bin`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
 ```
+
+If `anima: command not found`, `~/.local/bin` is not on your `PATH` yet — the installer does not edit your shell profile. Add it once:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # or ~/.bashrc
+exec $SHELL
+```
+
+Set `ANIMA_INSTALL_DIR=/usr/local/bin` before the command to install somewhere already on `PATH`, or `ANIMA_VERSION=v0.2.1` to pin a specific release.
 
 **Windows** (`x86_64` / `ARM64`, installs to `%LOCALAPPDATA%\Anima\bin` and updates your `PATH`):
 

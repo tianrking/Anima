@@ -60,11 +60,20 @@ Bridge 把 <anima_result> 插回對話  →  模型繼續
 
 ### 1. 安裝 daemon
 
-**macOS / Linux**（Apple Silicon、Intel、`x86_64`、`ARM64`）：
+**macOS / Linux**（Apple Silicon、Intel、`x86_64`、`ARM64`）——安裝至 `~/.local/bin`：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
 ```
+
+若出現 `anima: command not found`，代表 `~/.local/bin` 尚未在你的 `PATH` 中——安裝腳本不會改寫你的 shell 設定檔。手動加入一次即可：
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # 或 ~/.bashrc
+exec $SHELL
+```
+
+在指令前加上 `ANIMA_INSTALL_DIR=/usr/local/bin` 可安裝到已在 `PATH` 的位置，或用 `ANIMA_VERSION=v0.2.1` 指定特定版本。
 
 **Windows**（`x86_64` / `ARM64`，安裝至 `%LOCALAPPDATA%\Anima\bin` 並更新使用者 `PATH`）：
 
