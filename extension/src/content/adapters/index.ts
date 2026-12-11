@@ -8,6 +8,16 @@ function readEditor(el: Element | null): string {
   return (el as HTMLElement).innerText ?? el.textContent ?? '';
 }
 
+function placeCaretAtEnd(el: HTMLElement): void {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
 function writeEditor(el: Element | null, text: string): boolean {
   if (!el) return false;
   if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
@@ -21,15 +31,44 @@ function writeEditor(el: Element | null, text: string): boolean {
     const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
     setter?.call(el, next);
     el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
   }
+
   const htmlEl = el as HTMLElement;
   htmlEl.focus();
-  const prev = htmlEl.innerText.trim();
-  const combined = prev ? `${prev}\n\n${text}` : text;
-  htmlEl.textContent = combined;
-  htmlEl.dispatchEvent(new InputEvent('input', { bubbles: true, data: combined }));
+  placeCaretAtEnd(htmlEl);
+  const hasExisting = htmlEl.innerText.trim().length > 0;
+  const payload = hasExisting ? `\n\n${text}` : text;
+
+  // Prefer execCommand('insertText') which preserves newlines in Quill / ProseMirror
+  let inserted = false;
+  try {
+    inserted = document.execCommand('insertText', false, payload);
+  } catch {
+    inserted = false;
+  }
+
+  if (!inserted || !htmlEl.innerText.includes(text.slice(0, Math.min(text.length, 24)))) {
+    const lines = payload.split('\n');
+    for (const line of lines) {
+      const p = document.createElement('p');
+      if (line.length === 0) {
+        p.appendChild(document.createElement('br'));
+      } else {
+        p.textContent = line;
+      }
+      htmlEl.appendChild(p);
+    }
+    htmlEl.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: payload }),
+    );
+  }
   return true;
+}
+
+export function getConversationKey(): string {
+  return `${window.location.origin}${window.location.pathname}${window.location.search}`;
 }
 
 export function createDomAdapter(cfg: {

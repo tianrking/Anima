@@ -54,9 +54,9 @@ pub async fn exec_command(ctx: &ToolContext, args: Value) -> Result<ToolOutput> 
 
     let cwd_raw = match params.cwd {
         Some(c) => c,
-        None => ctx.sandbox.primary_root()?.to_string_lossy().to_string(),
+        None => ctx.primary_root()?.to_string_lossy().to_string(),
     };
-    let cwd = ctx.sandbox.resolve_existing(&cwd_raw)?;
+    let cwd = ctx.resolve_existing(&cwd_raw)?;
     if !cwd.is_dir() {
         return Ok(ToolOutput::err(format!(
             "cwd is not a directory: {}",
@@ -64,10 +64,11 @@ pub async fn exec_command(ctx: &ToolContext, args: Value) -> Result<ToolOutput> 
         )));
     }
 
+    let exec_cfg = ctx.config_snapshot().exec;
     let timeout_ms = params
         .timeout_ms
-        .unwrap_or(ctx.config.exec.default_timeout_ms)
-        .clamp(100, ctx.config.exec.max_timeout_ms);
+        .unwrap_or(exec_cfg.default_timeout_ms)
+        .clamp(100, exec_cfg.max_timeout_ms);
 
     let result = run_command_with_pgroup(
         &params.command,
@@ -76,7 +77,7 @@ pub async fn exec_command(ctx: &ToolContext, args: Value) -> Result<ToolOutput> 
         params.env.as_ref(),
         None,
         Duration::from_millis(timeout_ms),
-        ctx.config.exec.max_output_bytes,
+        exec_cfg.max_output_bytes,
     )
     .await?;
 

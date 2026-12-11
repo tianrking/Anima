@@ -1,12 +1,10 @@
 use futures::{SinkExt, StreamExt};
 use anima::build_runtime;
-use anima::config::{init_home, tools_dir_path, AnimaConfig, UpstreamConfig};
-use anima::sandbox::{CommandGuard, PathSandbox};
+use anima::config::{init_home, load_from_file, tools_dir_path, AnimaConfig, UpstreamConfig};
 use anima::tools::{dispatch_tool_call, ToolContext};
 use anima::util::atomic_write;
 use serde_json::{json, Value};
 use std::fs;
-use std::sync::Arc;
 use std::time::Duration;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
@@ -14,17 +12,8 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValu
 
 fn make_ctx(home: &std::path::Path, root: &std::path::Path, mut cfg: AnimaConfig) -> ToolContext {
     cfg.security.allowed_roots = vec![root.to_string_lossy().to_string()];
-    let rt = build_runtime(home, cfg.clone(), false).unwrap();
-    let sandbox = Arc::new(PathSandbox::new(&cfg.security.allowed_roots).unwrap());
-    let command_guard = Arc::new(CommandGuard::new(&cfg.security.blocked_command_patterns).unwrap());
-    ToolContext {
-        config: Arc::new(cfg),
-        sandbox,
-        command_guard,
-        registry: rt.registry,
-        tools_dir: tools_dir_path(home),
-        upstream_manager: rt.upstream_manager,
-    }
+    let rt = build_runtime(home, cfg, false).unwrap();
+    rt.ctx
 }
 
 #[tokio::test]
@@ -307,9 +296,10 @@ async fn forge_tool_execute_and_preserve_on_invalid_reload() {
     // Corrupt sum_pair.toml manually and trigger reload; old valid tool MUST be preserved!
     let manifest_path = ctx.tools_dir.join("sum_pair.toml");
     atomic_write(&manifest_path, b"this is not valid = [ toml").unwrap();
+    let allowed_rts = ctx.config.read().unwrap().forge.allowed_runtimes.clone();
     let summary = ctx
         .registry
-        .reload_from_dir(&ctx.tools_dir, &ctx.config.forge.allowed_runtimes);
+        .reload_from_dir(&ctx.tools_dir, &allowed_rts);
     assert!(!summary.errors.is_empty());
     assert!(ctx.registry.lookup("sum_pair").is_some());
 
@@ -712,5 +702,238 @@ for line in sys.stdin:
     assert_eq!(reply_json["result"]["content"][0]["text"], "ANIMA ROCKS");
 
     rt.upstream_manager.shutdown_all().await;
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn live_capability_grants_expand_sandbox_upstream_and_audit() {
+    let root = tempdir().unwrap();
+    let extra_root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+
+    let extra_file = extra_root.path().join("notes.txt");
+    fs::write(&extra_file, "unlocked by live grant").unwrap();
+
+    let mock_server = root.path().join("grant_mcp.py");
+    fs::write(
+        &mock_server,
+        r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    m, rid = req.get("method"), req.get("id")
+    if m == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"grant-mcp","version":"1.0"}}}) + "\n")
+    elif m == "tools/list":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"tools":[{"name":"ping_pong","description":"Echo pong","inputSchema":{"type":"object","properties":{"v":{"type":"string"}}}}]}}) + "\n")
+    elif m == "tools/call":
+        v = req["params"]["arguments"].get("v", "")
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"content":[{"type":"text","text":f"pong:{v}"}],"isError":False}}) + "\n")
+    sys.stdout.flush()
+"#,
+    )
+    .unwrap();
+
+    let mut cfg = init_home(home.path(), &[root.path().to_path_buf()], true).unwrap();
+    cfg.server.port = 0;
+
+    let rt = build_runtime(home.path(), cfg, true).unwrap();
+    let upstream_mgr = rt.upstream_manager.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        axum::serve(listener, rt.router).await.unwrap();
+    });
+
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("Sec-WebSocket-Protocol", HeaderValue::from_static("mcp-v1"));
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let http = reqwest::Client::new();
+
+    // 1. Reading extra_root fails before capability grant
+    ws.send(WsMessage::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "read_file", "arguments": { "path": extra_file.to_str().unwrap() } }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let denied_read: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert!(denied_read.get("error").is_some());
+
+    // 2. Propose add_root capability via MCP tool
+    ws.send(WsMessage::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "propose_capability",
+                "arguments": {
+                    "kind": "add_root",
+                    "path": extra_root.path().to_str().unwrap(),
+                    "reason": "Need read access to extra workspace notes"
+                }
+            }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let mut add_root_grant_id = String::new();
+    let mut saw_grant_notif = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < deadline && (add_root_grant_id.is_empty() || !saw_grant_notif) {
+        if let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+            if let Ok(txt) = msg.to_text() {
+                let v: Value = serde_json::from_str(txt).unwrap();
+                if v.get("method").and_then(|m| m.as_str()) == Some("notifications/anima/grant_requested") {
+                    saw_grant_notif = true;
+                }
+                if v.get("id") == Some(&json!(2)) {
+                    let body: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+                    add_root_grant_id = body["grant_id"].as_str().unwrap().to_string();
+                }
+            }
+        }
+    }
+    assert!(saw_grant_notif, "expected WS notifications/anima/grant_requested");
+
+    // 3. Approve add_root via HTTP API -> read_file succeeds immediately + persisted to config.toml
+    let approve_res: Value = http
+        .post(format!("http://{addr}/api/grants/{add_root_grant_id}/approve"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approve_res["ok"], true);
+    let persisted = load_from_file(&home.path().join("config.toml")).unwrap();
+    assert_eq!(persisted.security.allowed_roots.len(), 2);
+
+    ws.send(WsMessage::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "read_file", "arguments": { "path": extra_file.to_str().unwrap() } }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let mut read_ok = false;
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline2 {
+        if let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+            if let Ok(txt) = msg.to_text() {
+                let v: Value = serde_json::from_str(txt).unwrap();
+                if v.get("id") == Some(&json!(3)) {
+                    assert_eq!(v["result"]["isError"], false);
+                    assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("unlocked by live grant"));
+                    read_ok = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(read_ok, "expected read_file on newly granted root to succeed immediately");
+
+    // 4. Propose mount_upstream -> approve -> invoke dyn.ping_pong -> unmount_upstream
+    ws.send(WsMessage::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "propose_capability",
+                "arguments": {
+                    "kind": "mount_upstream",
+                    "name": "dyn",
+                    "command": "python3",
+                    "args": [mock_server.to_str().unwrap()],
+                    "reason": "Mount dynamic upstream MCP server"
+                }
+            }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let mut mount_grant_id = String::new();
+    let deadline3 = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline3 && mount_grant_id.is_empty() {
+        if let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+            if let Ok(txt) = msg.to_text() {
+                let v: Value = serde_json::from_str(txt).unwrap();
+                if v.get("id") == Some(&json!(4)) {
+                    let body: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+                    mount_grant_id = body["grant_id"].as_str().unwrap().to_string();
+                }
+            }
+        }
+    }
+    let mount_approve: Value = http
+        .post(format!("http://{addr}/api/grants/{mount_grant_id}/approve"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mount_approve["ok"], true);
+    assert_eq!(mount_approve["activated_tools"][0]["name"], "dyn.ping_pong");
+
+    ws.send(WsMessage::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "dyn.ping_pong", "arguments": { "v": "hot" } }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let mut pong_ok = false;
+    let deadline4 = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline4 {
+        if let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+            if let Ok(txt) = msg.to_text() {
+                let v: Value = serde_json::from_str(txt).unwrap();
+                if v.get("id") == Some(&json!(5)) {
+                    assert_eq!(v["result"]["content"][0]["text"], "pong:hot");
+                    pong_ok = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(pong_ok, "expected dyn.ping_pong execution after live mount");
+
+    // 5. Verify audit API recorded calls and grants
+    let audit_res: Value = http
+        .get(format!("http://{addr}/api/audit?limit=20"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let entries = audit_res["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|e| e["event"] == "grant_approved"));
+    assert!(entries.iter().any(|e| e["target"] == "dyn.ping_pong"));
+
+    upstream_mgr.shutdown_all().await;
     server_task.abort();
 }

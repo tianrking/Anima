@@ -70,7 +70,7 @@ fn compile_glob(glob: &str) -> Result<Regex> {
 
 fn is_path_within_sandbox(ctx: &ToolContext, path: &Path) -> bool {
     if let Ok(canon) = fs::canonicalize(path) {
-        return ctx.sandbox.roots().iter().any(|r| canon.starts_with(r));
+        return ctx.is_within_roots(&canon);
     }
     false
 }
@@ -112,9 +112,9 @@ pub async fn search_code(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
 
     let target_raw = match params.path {
         Some(p) => p,
-        None => ctx.sandbox.primary_root()?.to_string_lossy().to_string(),
+        None => ctx.primary_root()?.to_string_lossy().to_string(),
     };
-    let root = ctx.sandbox.resolve_existing(&target_raw)?;
+    let root = ctx.resolve_existing(&target_raw)?;
     let max_results = params.max_results.unwrap_or(100).clamp(1, 500);
     let context_lines = params.context_lines.unwrap_or(0).min(5);
 
@@ -220,7 +220,7 @@ pub async fn search_code(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     } else {
         hits.join("\n")
     };
-    let (bounded, _) = truncate_head_tail(&body, ctx.config.exec.max_output_bytes);
+    let (bounded, _) = truncate_head_tail(&body, ctx.config_snapshot().exec.max_output_bytes);
     Ok(ToolOutput::ok(format!("{header}{bounded}")))
 }
 
@@ -237,9 +237,9 @@ pub async fn find_files(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         serde_json::from_value(args).context("invalid find_files arguments")?;
     let target_raw = match params.path {
         Some(p) => p,
-        None => ctx.sandbox.primary_root()?.to_string_lossy().to_string(),
+        None => ctx.primary_root()?.to_string_lossy().to_string(),
     };
-    let root = ctx.sandbox.resolve_existing(&target_raw)?;
+    let root = ctx.resolve_existing(&target_raw)?;
     if !root.is_dir() {
         return Ok(ToolOutput::err(format!(
             "target is not a directory: {}",

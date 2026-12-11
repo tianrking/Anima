@@ -44,6 +44,31 @@ impl PathSandbox {
         &self.roots
     }
 
+    /// Validate, canonicalize, and hot-add a new allowed root directory at runtime.
+    pub fn add_root(&mut self, raw_root: &str) -> Result<PathBuf> {
+        let trimmed = raw_root.trim();
+        if trimmed.is_empty() {
+            bail!("root path must not be empty");
+        }
+        if trimmed.contains('\0') {
+            bail!("root path contains invalid NUL byte");
+        }
+        let expanded = expand_tilde(Path::new(trimmed));
+        let canon = fs::canonicalize(&expanded).with_context(|| {
+            format!(
+                "allowed_root does not exist or cannot be canonicalized: {}",
+                expanded.display()
+            )
+        })?;
+        if !canon.is_dir() {
+            bail!("allowed_root is not a directory: {}", canon.display());
+        }
+        if !self.roots.contains(&canon) {
+            self.roots.push(canon.clone());
+        }
+        Ok(canon)
+    }
+
     pub fn primary_root(&self) -> Result<&Path> {
         self.roots
             .first()

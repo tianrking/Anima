@@ -114,7 +114,7 @@ struct ReadFileArgs {
 
 pub async fn read_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     let params: ReadFileArgs = serde_json::from_value(args).context("invalid read_file arguments")?;
-    let resolved = ctx.sandbox.resolve_existing(&params.path)?;
+    let resolved = ctx.resolve_existing(&params.path)?;
     if !resolved.is_file() {
         return Ok(ToolOutput::err(format!(
             "target is not a regular file: {}",
@@ -138,10 +138,8 @@ pub async fn read_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
 
     let lines: Vec<&str> = text.lines().collect();
     let total_lines = lines.len();
-    let max_bytes = params
-        .max_bytes
-        .unwrap_or(ctx.config.exec.max_output_bytes)
-        .max(64);
+    let max_output = ctx.config_snapshot().exec.max_output_bytes;
+    let max_bytes = params.max_bytes.unwrap_or(max_output).max(64);
 
     if total_lines == 0 {
         return Ok(ToolOutput::ok(format!(
@@ -193,7 +191,7 @@ fn default_true() -> bool {
 
 pub async fn write_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     let params: WriteFileArgs = serde_json::from_value(args).context("invalid write_file arguments")?;
-    let resolved = ctx.sandbox.resolve_for_write(&params.path)?;
+    let resolved = ctx.resolve_for_write(&params.path)?;
 
     if !params.create_dirs {
         if let Some(parent) = resolved.parent() {
@@ -228,7 +226,7 @@ struct EditFileArgs {
 
 pub async fn edit_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     let params: EditFileArgs = serde_json::from_value(args).context("invalid edit_file arguments")?;
-    let resolved = ctx.sandbox.resolve_existing(&params.path)?;
+    let resolved = ctx.resolve_existing(&params.path)?;
     if !resolved.is_file() {
         return Ok(ToolOutput::err(format!(
             "target is not a regular file: {}",
@@ -356,9 +354,9 @@ pub async fn list_dir(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     let params: ListDirArgs = serde_json::from_value(args).context("invalid list_dir arguments")?;
     let target_raw = match params.path {
         Some(p) => p,
-        None => ctx.sandbox.primary_root()?.to_string_lossy().to_string(),
+        None => ctx.primary_root()?.to_string_lossy().to_string(),
     };
-    let resolved = ctx.sandbox.resolve_existing(&target_raw)?;
+    let resolved = ctx.resolve_existing(&target_raw)?;
     if !resolved.is_dir() {
         return Ok(ToolOutput::err(format!(
             "target is not a directory: {}",
@@ -388,7 +386,7 @@ pub async fn list_dir(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let Ok(entry) = entry else { continue };
         let path = entry.path();
         if let Ok(canon) = fs::canonicalize(path) {
-            if !ctx.sandbox.roots().iter().any(|r| canon.starts_with(r)) {
+            if !ctx.is_within_roots(&canon) {
                 continue;
             }
         }
@@ -470,11 +468,11 @@ struct MoveFileArgs {
 
 pub async fn move_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     let params: MoveFileArgs = serde_json::from_value(args).context("invalid move_file arguments")?;
-    let src = ctx.sandbox.resolve_existing(&params.source)?;
-    if ctx.sandbox.is_root_dir(&src) {
+    let src = ctx.resolve_existing(&params.source)?;
+    if ctx.is_root_dir(&src) {
         return Ok(ToolOutput::err("refusing to move an allowed_root directory"));
     }
-    let dst = ctx.sandbox.resolve_for_write(&params.destination)?;
+    let dst = ctx.resolve_for_write(&params.destination)?;
 
     if dst.exists() && !params.overwrite {
         return Ok(ToolOutput::err(format!(
@@ -516,9 +514,9 @@ struct DeleteFileArgs {
 
 pub async fn delete_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     let params: DeleteFileArgs = serde_json::from_value(args).context("invalid delete_file arguments")?;
-    let resolved = ctx.sandbox.resolve_existing(&params.path)?;
+    let resolved = ctx.resolve_existing(&params.path)?;
 
-    if ctx.sandbox.is_root_dir(&resolved) {
+    if ctx.is_root_dir(&resolved) {
         return Ok(ToolOutput::err(format!(
             "refusing to delete configured allowed_root: {}",
             resolved.display()
@@ -526,7 +524,7 @@ pub async fn delete_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     }
 
     if params.permanent {
-        if !ctx.config.security.allow_permanent_delete {
+        if !ctx.config_snapshot().security.allow_permanent_delete {
             return Ok(ToolOutput::err(
                 "permanent deletion is disabled by security.allow_permanent_delete=false in config.toml",
             ));

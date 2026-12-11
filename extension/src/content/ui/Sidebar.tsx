@@ -1,5 +1,10 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  executeBatchCalls,
+  formatAuthorizedCapabilityResult,
+  shouldAutoSendAfterInsert,
+} from '../../shared/batchExecutor.ts';
 import { formatToolResultBlock, parseAnimaCalls } from '../../shared/callParser.ts';
 import { buildAnimaInstructions } from '../../shared/promptBuilder.ts';
 import { resolveToolEnablement } from '../../shared/toolEnablement.ts';
@@ -7,13 +12,17 @@ import {
   DEFAULT_BRIDGE_SETTINGS,
   HIGH_RISK_TOOLS,
   type AnimaTool,
+  type AuditEntry,
   type BridgeSettings,
   type CallExecutionRecord,
   type DaemonSnapshot,
+  type GrantApprovalResult,
   type ParsedToolCall,
+  type PendingGrant,
   type RuntimeBroadcast,
   type RuntimeRequest,
 } from '../../shared/types.ts';
+import { getConversationKey } from '../adapters/index.ts';
 import type { SiteAdapter } from '../adapters/types.ts';
 
 const ENABLED_STORAGE_KEY = 'anima.bridge.enabledTools';
@@ -23,6 +32,10 @@ type ActiveTab = 'tools' | 'activity' | 'settings';
 
 function sendRuntime(req: RuntimeRequest): Promise<any> {
   return chrome.runtime.sendMessage(req);
+}
+
+function callSignature(call: ParsedToolCall): string {
+  return `${call.id}::${call.name}::${JSON.stringify(call.arguments)}`;
 }
 
 interface SidebarProps {
@@ -39,6 +52,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     tools: [],
     counts: { total: 0, builtin: 0, forged: 0, upstream: 0 },
     hotLoadedNames: [],
+    pendingGrants: [],
   });
   const [settings, setSettings] = useState<BridgeSettings>(DEFAULT_BRIDGE_SETTINGS);
   const [enabledTools, setEnabledTools] = useState<Set<string>>(new Set());
@@ -48,7 +62,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
   const [toast, setToast] = useState<string | null>(null);
   const [records, setRecords] = useState<CallExecutionRecord[]>([]);
   const [pendingCalls, setPendingCalls] = useState<ParsedToolCall[]>([]);
+  const [showAudit, setShowAudit] = useState(false);
+  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [busyGrantId, setBusyGrantId] = useState<string | null>(null);
+
   const processedSignaturesRef = useRef<Set<string>>(new Set());
+  const conversationKeyRef = useRef<string>(getConversationKey());
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const enabledRef = useRef(enabledTools);
@@ -58,8 +77,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     setToast(msg);
     setTimeout(() => {
       setToast(curr => (curr === msg ? null : curr));
-    }, 3600);
+    }, 3800);
   }, []);
+
+  const seedExistingHistoryCalls = useCallback(() => {
+    const blocks = adapter.getLatestAssistantTexts();
+    for (const txt of blocks) {
+      for (const call of parseAnimaCalls(txt)) {
+        if (!call.parseError) {
+          processedSignaturesRef.current.add(callSignature(call));
+        }
+      }
+    }
+  }, [adapter]);
 
   const syncEnablementFromTools = useCallback(
     async (tools: AnimaTool[], isLiveUpdate: boolean) => {
@@ -100,6 +130,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
   // Initial load & broadcast listener
   useEffect(() => {
     let mounted = true;
+    seedExistingHistoryCalls();
 
     void (async () => {
       try {
@@ -132,74 +163,91 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
       mounted = false;
       chrome.runtime.onMessage.removeListener(listener);
     };
-  }, [syncEnablementFromTools]);
+  }, [seedExistingHistoryCalls, syncEnablementFromTools]);
 
-  const executeSingleCall = useCallback(
-    async (call: ParsedToolCall, insertResult = true) => {
-      const started = performance.now();
+  const insertAndMaybeSend = useCallback(
+    (payloadText: string) => {
+      if (!settingsRef.current.autoInsert) return;
+      const before = adapter.getInputText();
+      const inserted = adapter.insertText(payloadText);
+      if (!inserted || !settingsRef.current.autoSend) return;
+
+      const after = adapter.getInputText();
+      if (shouldAutoSendAfterInsert(before, after, payloadText)) {
+        setTimeout(() => adapter.clickSend(), 200);
+      } else {
+        showToast('Draft changed during run — auto-send skipped');
+      }
+    },
+    [adapter, showToast],
+  );
+
+  const runBatchAndInsert = useCallback(
+    async (calls: ParsedToolCall[]) => {
+      if (calls.length === 0) return;
+
+      const convKeyAtStart = conversationKeyRef.current;
       setRecords(prev => [
-        {
-          id: call.id,
-          name: call.name,
-          arguments: call.arguments,
-          status: 'running',
+        ...calls.map(c => ({
+          id: c.id,
+          name: c.name,
+          arguments: c.arguments,
+          status: 'running' as const,
           timestamp: Date.now(),
-        },
-        ...prev.filter(r => r.id !== call.id),
+        })),
+        ...prev.filter(r => !calls.some(c => c.id === r.id)),
       ]);
 
-      try {
+      const { outcomes, combinedMessage } = await executeBatchCalls(calls, async call => {
         const res = await sendRuntime({
           type: 'ANIMA_CALL_TOOL',
           name: call.name,
           arguments: call.arguments,
         });
-        const durationMs = Math.round(performance.now() - started);
-        const text = res?.ok ? String(res.text ?? '') : String(res?.error ?? 'Execution failed');
-        const isError = !res?.ok || Boolean(res?.isError);
+        return {
+          text: res?.ok ? String(res.text ?? '') : String(res?.error ?? 'Execution failed'),
+          isError: !res?.ok || Boolean(res?.isError),
+        };
+      });
 
-        setRecords(prev =>
-          prev.map(r =>
-            r.id === call.id
-              ? {
-                  ...r,
-                  status: isError ? 'error' : 'success',
-                  resultText: text,
-                  isError,
-                  durationMs,
-                }
-              : r,
-          ),
-        );
-
-        if (insertResult) {
-          const block = formatToolResultBlock(call.id, call.name, text, isError);
-          if (settingsRef.current.autoInsert) {
-            adapter.insertText(block);
-            if (settingsRef.current.autoSend) {
-              setTimeout(() => adapter.clickSend(), 180);
-            }
-          }
-        }
-      } catch (err) {
-        const durationMs = Math.round(performance.now() - started);
-        const errText = err instanceof Error ? err.message : String(err);
-        setRecords(prev =>
-          prev.map(r =>
-            r.id === call.id
-              ? { ...r, status: 'error', resultText: errText, isError: true, durationMs }
-              : r,
-          ),
-        );
+      // Discard stale DOM insertion if user switched conversations while batch ran
+      if (conversationKeyRef.current !== convKeyAtStart) {
+        return;
       }
+
+      setRecords(prev =>
+        prev.map(r => {
+          const hit = outcomes.find(o => o.call.id === r.id);
+          if (!hit) return r;
+          return {
+            ...r,
+            status: hit.isError ? 'error' : 'success',
+            resultText: hit.text,
+            isError: hit.isError,
+            durationMs: hit.durationMs,
+          };
+        }),
+      );
+
+      insertAndMaybeSend(combinedMessage);
     },
-    [adapter],
+    [insertAndMaybeSend],
   );
 
-  // Observe assistant messages for <anima_call> blocks
-  useEffect(() => {
-    const scanDom = () => {
+  const scanDomCalls = useCallback(
+    (forceIncludeExisting = false) => {
+      const currentKey = getConversationKey();
+      if (currentKey !== conversationKeyRef.current) {
+        conversationKeyRef.current = currentKey;
+        processedSignaturesRef.current.clear();
+        setPendingCalls([]);
+        setRecords([]);
+        seedExistingHistoryCalls();
+        return;
+      }
+
       if (adapter.isGenerating()) return;
+
       const blocks = adapter.getLatestAssistantTexts();
       const newlyDetected: ParsedToolCall[] = [];
 
@@ -207,8 +255,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         const parsed = parseAnimaCalls(txt);
         for (const call of parsed) {
           if (call.parseError) continue;
-          const sig = `${call.id}::${call.name}::${JSON.stringify(call.arguments)}`;
-          if (processedSignaturesRef.current.has(sig)) continue;
+          const sig = callSignature(call);
+          if (!forceIncludeExisting && processedSignaturesRef.current.has(sig)) continue;
           processedSignaturesRef.current.add(sig);
           newlyDetected.push(call);
         }
@@ -216,36 +264,51 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
 
       if (newlyDetected.length === 0) return;
 
+      const autoBatch: ParsedToolCall[] = [];
+      const needApproval: ParsedToolCall[] = [];
+
       for (const call of newlyDetected) {
         const isHighRisk = HIGH_RISK_TOOLS.has(call.name) && settingsRef.current.confirmHighRisk;
         if (settingsRef.current.autoExecute && !isHighRisk) {
-          void executeSingleCall(call, true);
+          autoBatch.push(call);
         } else {
-          setPendingCalls(prev => [...prev, call]);
-          setRecords(prev => [
-            {
-              id: call.id,
-              name: call.name,
-              arguments: call.arguments,
-              status: 'awaiting_approval',
-              timestamp: Date.now(),
-            },
-            ...prev,
-          ]);
+          needApproval.push(call);
         }
       }
-    };
 
+      if (needApproval.length > 0) {
+        setPendingCalls(prev => [...prev, ...needApproval]);
+        setRecords(prev => [
+          ...needApproval.map(call => ({
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+            status: 'awaiting_approval' as const,
+            timestamp: Date.now(),
+          })),
+          ...prev,
+        ]);
+      }
+
+      if (autoBatch.length > 0) {
+        void runBatchAndInsert(autoBatch);
+      }
+    },
+    [adapter, runBatchAndInsert, seedExistingHistoryCalls],
+  );
+
+  // Observe assistant messages & SPA route changes
+  useEffect(() => {
     const observer = new MutationObserver(() => {
-      scanDom();
+      scanDomCalls(false);
     });
     observer.observe(document.body, { childList: true, subtree: true });
-    const interval = setInterval(scanDom, 1500);
+    const interval = setInterval(() => scanDomCalls(false), 1500);
     return () => {
       observer.disconnect();
       clearInterval(interval);
     };
-  }, [adapter, executeSingleCall]);
+  }, [scanDomCalls]);
 
   const toggleTool = (name: string) => {
     setEnabledTools(prev => {
@@ -283,6 +346,57 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     }
   };
 
+  const handleApproveGrant = async (grant: PendingGrant) => {
+    setBusyGrantId(grant.id);
+    try {
+      const res = (await sendRuntime({
+        type: 'ANIMA_APPROVE_GRANT',
+        id: grant.id,
+      })) as GrantApprovalResult;
+      if (!res?.ok) {
+        showToast(`Authorization failed: ${res?.error ?? 'unknown error'}`);
+        return;
+      }
+      showToast(res.message ?? 'Capability authorized & activated');
+      const resultBlock = formatAuthorizedCapabilityResult(grant, res);
+      insertAndMaybeSend(resultBlock);
+    } finally {
+      setBusyGrantId(null);
+    }
+  };
+
+  const handleDenyGrant = async (grant: PendingGrant) => {
+    setBusyGrantId(grant.id);
+    try {
+      const res = await sendRuntime({ type: 'ANIMA_DENY_GRANT', id: grant.id });
+      if (!res?.ok) {
+        showToast(`Failed to deny: ${res?.error}`);
+        return;
+      }
+      showToast('Capability request denied');
+      const block = formatToolResultBlock(
+        grant.id,
+        'propose_capability',
+        `User DENIED capability request (${grant.action.kind}). Do not retry without explicit user instruction.`,
+        true,
+      );
+      insertAndMaybeSend(block);
+    } finally {
+      setBusyGrantId(null);
+    }
+  };
+
+  const handleLoadAudit = async () => {
+    const next = !showAudit;
+    setShowAudit(next);
+    if (next) {
+      const res = await sendRuntime({ type: 'ANIMA_GET_AUDIT', limit: 30 });
+      if (res?.ok && Array.isArray(res.entries)) {
+        setAuditEntries(res.entries);
+      }
+    }
+  };
+
   const handleInsertInstructions = async () => {
     let targetTools = snapshot.tools.filter(t => enabledTools.has(t.name));
     let routedQuery: string | undefined;
@@ -295,7 +409,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
             type: 'ANIMA_ROUTE_TOOLS',
             query: draft,
             topK: settings.bm25TopK,
-            alwaysInclude: ['read_file', 'edit_file', 'forge_tool'],
+            alwaysInclude: ['read_file', 'edit_file', 'propose_capability'],
           });
           if (res?.ok && Array.isArray(res.tools)) {
             const routedList = (res.tools as AnimaTool[]).filter(t => enabledTools.has(t.name));
@@ -321,7 +435,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
 
   const handleApproveCall = (call: ParsedToolCall) => {
     setPendingCalls(prev => prev.filter(c => c.id !== call.id));
-    void executeSingleCall(call, true);
+    void runBatchAndInsert([call]);
   };
 
   const handleDenyCall = (call: ParsedToolCall) => {
@@ -339,7 +453,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
       'Tool execution denied by user approval gate.',
       true,
     );
-    adapter.insertText(block);
+    insertAndMaybeSend(block);
   };
 
   const filteredTools = useMemo(() => {
@@ -359,6 +473,61 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
       builtin: filteredTools.filter(t => t.origin === 'builtin'),
     };
   }, [filteredTools]);
+
+  const renderGrantCard = (grant: PendingGrant) => {
+    const a = grant.action;
+    const isBusy = busyGrantId === grant.id;
+    let headline = '';
+    let detail = '';
+    if (a.kind === 'add_root') {
+      headline = `Add Workspace Root`;
+      detail = a.path;
+    } else if (a.kind === 'mount_upstream') {
+      headline = `Mount External MCP (${a.name})`;
+      detail = `${a.command} ${a.args.join(' ')}`.trim();
+    } else if (a.kind === 'unmount_upstream') {
+      headline = `Unmount External MCP (${a.name})`;
+      detail = a.name;
+    } else if (a.kind === 'forge_tool') {
+      headline = `Forge New Tool: ${a.name} [${a.runtime}]`;
+      detail = a.code;
+    }
+
+    return (
+      <div
+        key={grant.id}
+        className="anima-card"
+        style={{
+          borderColor: 'rgba(167, 139, 250, 0.65)',
+          background: 'linear-gradient(180deg, rgba(124, 58, 237, 0.14), rgba(15, 23, 42, 0.95))',
+        }}
+      >
+        <div className="anima-group-title" style={{ color: '#ddd6fe' }}>
+          <span>Capability Request</span>
+          <span className="anima-badge forged">{a.kind}</span>
+        </div>
+        <div style={{ fontWeight: 700, color: '#f8fafc', marginBottom: 4 }}>{headline}</div>
+        <div style={{ fontSize: 12, color: '#cbd5e1', marginBottom: 4 }}>{grant.reason}</div>
+        <pre className="anima-pre">{detail}</pre>
+        <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+          <button
+            className="anima-btn primary"
+            disabled={isBusy}
+            onClick={() => void handleApproveGrant(grant)}
+          >
+            {isBusy ? 'Activating...' : 'Authorize & Activate'}
+          </button>
+          <button
+            className="anima-btn danger"
+            disabled={isBusy}
+            onClick={() => void handleDenyGrant(grant)}
+          >
+            Deny
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   const renderToolGroup = (title: string, items: AnimaTool[], badgeClass: string) => {
     if (items.length === 0) return null;
@@ -424,6 +593,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     );
   };
 
+  const totalPendingBadge = snapshot.pendingGrants.length + pendingCalls.length;
+
   if (!open) {
     return (
       <button className="anima-fab" onClick={() => setOpen(true)}>
@@ -432,6 +603,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         <span style={{ opacity: 0.72, fontWeight: 500 }}>
           ({enabledTools.size}/{snapshot.counts.total})
         </span>
+        {totalPendingBadge > 0 && (
+          <span className="anima-badge forged">{totalPendingBadge} Auth</span>
+        )}
       </button>
     );
   }
@@ -460,7 +634,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
           className={`anima-tab ${tab === 'activity' ? 'active' : ''}`}
           onClick={() => setTab('activity')}
         >
-          Activity {pendingCalls.length > 0 ? `(${pendingCalls.length})` : ''}
+          Activity {totalPendingBadge > 0 ? `(${totalPendingBadge})` : ''}
         </button>
         <button
           className={`anima-tab ${tab === 'settings' ? 'active' : ''}`}
@@ -477,6 +651,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
             {snapshot.error}
           </div>
         )}
+
+        {/* Always surface pending Capability Authorizations across tabs */}
+        {snapshot.pendingGrants.map(renderGrantCard)}
 
         {tab === 'tools' && (
           <>
@@ -512,6 +689,34 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
 
         {tab === 'activity' && (
           <>
+            <div className="anima-toolbar" style={{ justifyContent: 'space-between' }}>
+              <button className="anima-btn" onClick={() => scanDomCalls(true)}>
+                Re-scan Latest Reply
+              </button>
+              <button className="anima-btn" onClick={() => void handleLoadAudit()}>
+                {showAudit ? 'Hide Daemon Audit' : 'Daemon Audit'}
+              </button>
+            </div>
+
+            {showAudit && (
+              <div className="anima-card">
+                <div className="anima-group-title">
+                  <span>Recent Daemon Audit</span>
+                  <span>{auditEntries.length}</span>
+                </div>
+                <pre className="anima-pre">
+                  {auditEntries.length === 0
+                    ? 'No audit records yet.'
+                    : auditEntries
+                        .map(
+                          e =>
+                            `[${e.event}] ${e.target}${e.origin ? ` (${e.origin})` : ''}${e.duration_ms !== undefined ? ` ${e.duration_ms}ms` : ''}${e.is_error ? ' ERR' : ''}`,
+                        )
+                        .join('\n')}
+                </pre>
+              </div>
+            )}
+
             {pendingCalls.length > 0 && (
               <div className="anima-card" style={{ borderColor: 'rgba(251, 191, 36, 0.45)' }}>
                 <div className="anima-group-title" style={{ color: '#fde68a' }}>
@@ -544,7 +749,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
 
             {records.length === 0 ? (
               <div className="anima-card" style={{ color: '#94a3b8' }}>
-                No tool calls recorded in this tab yet. Insert instructions below to let the model call Anima tools.
+                No tool calls recorded in this conversation yet. Click &ldquo;Insert Tools&rdquo; below to equip the model.
               </div>
             ) : (
               records.map(rec => (
@@ -608,7 +813,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
             </label>
 
             <label className="anima-toggle">
-              <span>Auto-execute safe tool calls</span>
+              <span>Auto-execute safe tool calls (batched)</span>
               <input
                 type="checkbox"
                 checked={settings.autoExecute}
@@ -617,7 +822,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
             </label>
 
             <label className="anima-toggle">
-              <span>Require approval for exec_command / delete_file</span>
+              <span>Require approval for exec / delete / forge</span>
               <input
                 type="checkbox"
                 checked={settings.confirmHighRisk}

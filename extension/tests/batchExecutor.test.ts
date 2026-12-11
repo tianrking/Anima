@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  executeBatchCalls,
+  formatAuthorizedCapabilityResult,
+  shouldAutoSendAfterInsert,
+} from '../src/shared/batchExecutor.ts';
+import type { GrantApprovalResult, ParsedToolCall, PendingGrant } from '../src/shared/types.ts';
+
+test('executeBatchCalls runs calls concurrently and preserves call order in combinedMessage', async () => {
+  const calls: ParsedToolCall[] = [
+    { id: 'c1', name: 'read_file', arguments: { path: 'a.txt' }, rawBlock: '<anima_call id="c1" name="read_file">{}</anima_call>' },
+    { id: 'c2', name: 'exec_command', arguments: { command: 'echo ok' }, rawBlock: '<anima_call id="c2" name="exec_command">{}</anima_call>' },
+  ];
+
+  const { outcomes, combinedMessage } = await executeBatchCalls(calls, async call => {
+    if (call.id === 'c1') {
+      await new Promise(r => setTimeout(r, 25));
+      return { text: 'alpha', isError: false };
+    }
+    return { text: 'beta failed', isError: true };
+  });
+
+  assert.equal(outcomes.length, 2);
+  assert.equal(outcomes[0].text, 'alpha');
+  assert.equal(outcomes[0].isError, false);
+  assert.equal(outcomes[1].text, 'beta failed');
+  assert.equal(outcomes[1].isError, true);
+
+  assert.match(combinedMessage, /<anima_result id="c1" name="read_file" status="ok">/);
+  assert.match(combinedMessage, /<anima_result id="c2" name="exec_command" status="error">/);
+  assert.ok(combinedMessage.indexOf('id="c1"') < combinedMessage.indexOf('id="c2"'));
+});
+
+test('shouldAutoSendAfterInsert allows empty drafts and appended drafts, blocks overwritten user edits', () => {
+  const inserted = '<anima_result id="c1" name="read_file" status="ok">\nok\n</anima_result>';
+  assert.equal(shouldAutoSendAfterInsert('', inserted, inserted), true);
+  assert.equal(shouldAutoSendAfterInsert('my note', `my note\n\n${inserted}`, inserted), true);
+  assert.equal(shouldAutoSendAfterInsert('draft before', `user changed ${inserted}`, inserted), false);
+});
+
+test('formatAuthorizedCapabilityResult formats newly authorized roots and tools', () => {
+  const grant: PendingGrant = {
+    id: 'grant-123',
+    action: { kind: 'add_root', path: '/tmp/notes' },
+    reason: 'Need access to notes',
+    status: 'approved',
+    created_at_epoch_ms: Date.now(),
+    expires_at_epoch_ms: Date.now() + 60_000,
+  };
+  const approval: GrantApprovalResult = {
+    ok: true,
+    grant,
+    message: 'Root added and saved.',
+    added_root: '/tmp/notes',
+    activated_tools: [
+      {
+        name: 'custom_weather',
+        description: 'Fetch weather',
+        inputSchema: { type: 'object', properties: { city: { type: 'string' } } },
+      },
+    ],
+  };
+
+  const formatted = formatAuthorizedCapabilityResult(grant, approval);
+  assert.match(formatted, /grant-123/);
+  assert.match(formatted, /Unlocked allowed_root: \/tmp\/notes/);
+  assert.match(formatted, /custom_weather\(city\): Fetch weather/);
+  assert.match(formatted, /<anima_result id="grant-123" name="propose_capability" status="ok">/);
+});

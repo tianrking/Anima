@@ -33,15 +33,18 @@
 
 **Anima** is a 100% original, MIT-licensed, local-first Model Context Protocol (MCP) platform composed of a single-binary Rust daemon (**`anima`**) and a lightweight Shadow-DOM Chrome extension (**`Anima Bridge`**). It replaces the heavyweight `Node Proxy + server-filesystem + desktop-commander` stack with a unified native runtime that connects web AI interfaces (Gemini, Google AI Studio, ChatGPT, Claude) directly to your local workspace, aggregates external `stdio` MCP servers, routes massive tool catalogs via BM25, and lets the AI forge and hot-load new tools mid-conversation.
 
-## At a Glance
+## At a Glance — Comparison Matrix
 
-| Dimension | Legacy Multi-Proxy Stack | **Anima v0.2** |
-| --- | --- | --- |
-| **Runtime Footprint** | Node.js proxy + separate filesystem/shell servers | **Single static Rust binary** (`anima`) with millisecond cold start & zero runtime deps |
-| **Browser Extension** | Heavy forked MV3 bundle with legacy bloat | **100% original Shadow-DOM React MV3 extension** (`Anima Bridge`), zero vulnerabilities |
-| **Hot-Reload UX** | Restart proxy, refresh tab, manually tick tools | **`notify` 150ms debounce** &rarr; WS/SSE `list_changed` &rarr; **zero-flicker auto-enable + toast** |
-| **External MCP & Search** | Requires separate proxy & system `rg` | Built-in **`.gitignore`-aware `search_code` / `find_files`**, **Stdio Multiplexer**, & **BM25 Router** |
-| **Safety & Risk Gate** | Full-file overwrites & unguarded execution | **Atomic FS + Unified Diff + OS Trash**, **Process-Group `SIGKILL`**, & **UI Risk Approval Gate** |
+| Dimension | `MCP-SuperAssistant` | `MCP-SuperAssistant-G` | **Anima (`v0.2`)** |
+| --- | --- | --- | --- |
+| **Local Runtime Stack** | Node.js proxy + separate filesystem/shell MCP servers | Relies on Node.js local proxy + external MCP servers | **Single static Rust binary** (`anima`), millisecond cold start & zero runtime deps |
+| **Browser Extension** | Original MV3 extension bridge | Enhanced multi-turn MV3 fork (Gemini / AI Studio ergonomics) | **100% original Shadow-DOM React MV3 extension** (`Anima Bridge`), 25 npm deps, 0 vulnerabilities |
+| **Transport & Keepalive** | SSE / WebSocket local bridge | SSE / WS + manual / compacted instructions | **WS (`mcp-v1`) primary + SSE fallback + HTTP sidecar + MV3 `chrome.alarms` keepalive** |
+| **Built-in Local Engine** | Delegated to external MCPs | Delegated to external MCPs | **13 P0 tools built in**: Atomic FS, line-slice `read_file`, `dry_run` `edit_file`, OS Trash, `.gitignore`-aware `search_code`/`find_files`, `SIGKILL` process-group `exec_command`, Tool Forge, `propose_capability` |
+| **Hot-Reload & Self-Forging** | Restart / manual refresh | Auto-enables newly seen tools | **`notify` 150ms debounce + Tool Forge (`python3`/`bash`/`sh`) + live `list_changed` auto-enable** |
+| **Chat-Driven Capability Expansion** | Not supported | Not supported | **Two-phase `propose_capability`**: AI proposes `add_root`, `mount_upstream`, `unmount_upstream`, or `forge_tool`; user clicks **Authorize & Activate** in sidebar to unlock live without restarting |
+| **Upstream MCP & Intent Routing** | External proxy aggregation | External proxy aggregation | **Built-in Rust Stdio Multiplexer (`[[upstreams]]`) + BM25 Top-K Router (`POST /api/route-tools`)** |
+| **Execution UX & Safety** | Per-call parsing & insert | Improved single-block multi-turn UX | **Concurrent batch calls -> single combined `<anima_result>`**, `[Anima Local MCP Tools]` echo scrubbing, SPA history anti-replay, draft-guard auto-send, ProseMirror/Quill newline-safe insertion, **UI Risk Gate + JSONL Audit Log** |
 
 ---
 
@@ -51,15 +54,15 @@
 flowchart LR
     subgraph Browser["1. Browser Control Layer — Anima Bridge (100% MIT, Shadow DOM)"]
         DOM["Site Adapters\nGemini · AI Studio · ChatGPT · Claude"]
-        UI["Shadow DOM Sidebar\nForged / Upstream / Built-in · Source Preview · Risk Gate"]
-        Clients["Native WS (mcp-v1) & SSE Clients\nAuto-Enable Unseen Tools on list_changed"]
+        UI["Shadow DOM Sidebar\nTools · Auth Cards · Risk Gate · Activity & Audit"]
+        Clients["Native WS (mcp-v1) & SSE Clients\nAuto-Enable Unseen Tools · MV3 Alarms Keepalive"]
         DOM <--> UI <--> Clients
     end
 
     subgraph Gateway["2. Loopback Gateway — 127.0.0.1:3006"]
         WS["WS /ws, /message\nFull-Duplex mcp-v1"]
         SSE["SSE /sse + POST /message\nAsync 202 Dispatch"]
-        API["HTTP APIs\nGET /api/tools · POST /api/route-tools · GET /health"]
+        API["HTTP Sidecar APIs\n/api/tools · /api/route-tools · /api/grants/* · /api/audit · /api/config"]
         Guard["Security Guard\nOrigin Whitelist + Bearer / ?token="]
     end
 
@@ -68,7 +71,8 @@ flowchart LR
         Registry["3-Tier Registry (RwLock)\nBuilt-in · Forged · Upstream + 150ms Watcher"]
         Router["BM25 Intent Router\nASCII + CJK Tokenizer"]
         Sandbox["PathSandbox + CommandGuard\ncanonicalize + Regex Blacklist"]
-        Core["12 P0 Tools\nAtomic FS · OS Trash · search_code · exec_command"]
+        GrantsAudit["GrantManager + AuditLogger\nTwo-Phase Approval + logs/audit.jsonl"]
+        Core["13 P0 Tools\nAtomic FS · OS Trash · search_code · exec_command · propose_capability"]
         Forge["Tool Forge Runtime\n~/.anima/tools/*.toml + stdin/stdout"]
         Upstreams["Upstream Stdio Multiplexer\n[[upstreams]] Child MCPs"]
 
@@ -77,11 +81,15 @@ flowchart LR
         RPC --> Forge
         RPC --> Upstreams
         Core --> Sandbox
+        Core --> GrantsAudit
         Forge -->|atomic rename| Registry
         Upstreams -->|namespaced & list_changed| Registry
+        GrantsAudit -->|live add_root / mount / forge| Registry
         Registry --> Router
         Registry -->|broadcast ToolsChanged| WS
         Registry -->|broadcast ToolsChanged| SSE
+        GrantsAudit -->|broadcast GrantEvent| WS
+        GrantsAudit -->|broadcast GrantEvent| SSE
     end
 
     Clients <--> WS
@@ -92,11 +100,43 @@ flowchart LR
     API --> Guard
 ```
 
+### Daemon ↔ Extension Docking Protocol
+
+| Channel | Direction & Purpose | Concrete Contract |
+| --- | --- | --- |
+| **`WS /ws` (`mcp-v1`) & `SSE /sse`** | Bidirectional JSON-RPC 2.0 & live push | Handles `initialize` (`listChanged: true`), `tools/list`, `tools/call`, `ping`, plus server-pushed `notifications/tools/list_changed`, `notifications/anima/grant_requested`, and `notifications/anima/grant_resolved` |
+| **HTTP Sidecar (`127.0.0.1:3006`)** | Snapshot, routing, grants, & audit | `GET /api/tools`, `POST /api/route-tools`, `GET /api/grants`, `POST /api/grants/{id}/approve`, `POST /api/grants/{id}/deny`, `GET /api/audit`, `GET /api/config` |
+| **Extension MV3 Runtime Bus** | Service Worker ↔ Content Script (`Sidebar`) | `ANIMA_GET_STATE`, `ANIMA_CALL_TOOL`, `ANIMA_APPROVE_GRANT`, `ANIMA_DENY_GRANT`, `ANIMA_GET_AUDIT`, `ANIMA_ROUTE_TOOLS`, plus push broadcasts `ANIMA_STATE_UPDATED` & `ANIMA_GRANT_EVENT` |
+
+### Two-Phase Chat-Driven Capability Authorization
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant LLM as "Web Chat AI (Gemini / ChatGPT / Claude)"
+    participant Ext as "Anima Bridge (Content + Background)"
+    participant User as "Human Developer (Sidebar Card)"
+    participant Daemon as "Anima Rust Daemon (:3006)"
+
+    LLM->>Ext: Emits "<anima_call name='propose_capability'>" (add_root / mount_upstream / forge_tool)
+    Ext->>Daemon: JSON-RPC tools/call "propose_capability"
+    Daemon->>Daemon: Validates & stores PendingGrant (10-min TTL)
+    Daemon-->>Ext: Push "notifications/anima/grant_requested" (WS / SSE)
+    Ext-->>User: Shows pulsing "Auth" badge + Authorization Card
+    User->>Ext: Clicks "Authorize & Activate"
+    Ext->>Daemon: "POST /api/grants/{id}/approve" (Origin + Bearer Token verified)
+    Daemon->>Daemon: Persists config.toml / tools/*, updates PathSandbox or Upstream, logs audit.jsonl
+    Daemon-->>Ext: Push "notifications/tools/list_changed" + HTTP GrantApprovalResult
+    Ext->>Ext: Silently auto-enables new/upstream tools & composes "<anima_result>"
+    Ext-->>LLM: Inserts "<anima_result>" listing unlocked root / active tool schemas
+    LLM->>Ext: Next turn calls new capability immediately with zero restarts
+```
+
 ---
 
 ## Built-in Tools
 
-All 12 built-in P0 tools are strictly bounded by `PathSandbox` and `CommandGuard`.
+All 13 built-in P0 tools are strictly bounded by `PathSandbox` and `CommandGuard`.
 
 ### Atomic Filesystem, Code Search & OS Trash
 
@@ -119,6 +159,7 @@ All 12 built-in P0 tools are strictly bounded by `PathSandbox` and `CommandGuard
 | `forge_tool` | Create / update dynamic tools | Writes executable script + `.toml` atomically, reloads registry, broadcasts `notifications/tools/list_changed` |
 | `unforge_tool` | Remove forged tools | Deletes manifest + script inside `~/.anima/tools/` and pushes `list_changed` |
 | `list_forged_tools` | Inspect active forged tools | Returns runtime, schema, entrypoint, and optional source (`include_code: true`) |
+| `propose_capability` | Request live capability expansion | Proposes `add_root`, `mount_upstream`, `unmount_upstream`, or `forge_tool` for one-click human authorization in `Anima Bridge` |
 
 ---
 
@@ -215,26 +256,27 @@ chmod +x ~/.anima/tools/*.py
 2. **Origin & Token Guards**: Permits only no-`Origin` CLI clients, `chrome-extension://`, `moz-extension://`, `localhost`, `127.0.0.1`, and `allowed_origins` (`403 Forbidden` otherwise). Optional `auth_token` enforces `Authorization: Bearer <token>` or `?token=<token>`.
 3. **Canonicalized Path Sandbox**: Resolves symlinks via `fs::canonicalize()` on reads and deepest-existing-ancestor canonicalization + `..` rejection on writes.
 4. **Trash-First Deletion & Root Protection**: `delete_file` routes to OS trash by default and refuses deleting configured `allowed_roots`.
-5. **Process-Group Isolation & UI Risk Gate**: Subprocesses run in isolated Unix process groups (`SIGKILL` on timeout), and `Anima Bridge` gates `exec_command` / `delete_file` for interactive approval by default.
+5. **Process-Group Isolation & UI Risk Gate**: Subprocesses run in isolated Unix process groups (`SIGKILL` on timeout), and `Anima Bridge` gates `exec_command` / `delete_file` / `forge_tool` / `unforge_tool` for interactive approval by default.
+6. **Two-Phase Capability Grants & JSONL Audit Log**: Chat-proposed expansions (`add_root`, `mount_upstream`, `unmount_upstream`, `forge_tool`) stay inert with a 10-minute TTL until approved in the sidebar UI; every tool invocation and grant transition is recorded to `~/.anima/logs/audit.jsonl` (queryable via `GET /api/audit` or `anima logs`).
 
 ---
 
 ## Verification
 
 ```bash
-# 1. Rust unit & integration tests + release build
+# 1. Rust unit & integration tests (13 tests) + release build
 cd anima/daemon
-cargo test
-cargo build --release
+cargo test --offline
+cargo build --release --offline
 
-# 2. Extension security audit, type-check, unit tests, and production bundle
+# 2. Extension security audit, type-check, unit tests (11 tests), and production bundle
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
 pnpm test
 pnpm build
 
-# 3. Cross-stack live E2E verification (WS + SSE + Upstream + BM25 + Tool Forge + Starter Pack)
+# 3. Cross-stack live E2E verification (WS + SSE + Upstream + BM25 + Tool Forge + Grants + Audit)
 cd ..
 node scripts/verify-e2e.mjs
 ```

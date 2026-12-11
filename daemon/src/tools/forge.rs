@@ -78,16 +78,15 @@ pub async fn forge_tool(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     if params.description.trim().is_empty() {
         return Ok(ToolOutput::err("description must not be empty"));
     }
-    if !ctx
-        .config
-        .forge
+    let forge_cfg = ctx.config_snapshot().forge;
+    if !forge_cfg
         .allowed_runtimes
         .iter()
         .any(|r| r == &params.runtime)
     {
         return Ok(ToolOutput::err(format!(
             "runtime '{}' is not allowed (allowed: {:?})",
-            params.runtime, ctx.config.forge.allowed_runtimes
+            params.runtime, forge_cfg.allowed_runtimes
         )));
     }
     validate_json_schema(&params.input_schema)?;
@@ -137,7 +136,7 @@ pub async fn forge_tool(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
 
     let summary = ctx
         .registry
-        .reload_from_dir(&ctx.tools_dir, &ctx.config.forge.allowed_runtimes);
+        .reload_from_dir(&ctx.tools_dir, &ctx.config_snapshot().forge.allowed_runtimes);
 
     if !summary.errors.is_empty() && ctx.registry.lookup(&params.name).is_none() {
         return Ok(ToolOutput::err(format!(
@@ -202,7 +201,7 @@ pub async fn unforge_tool(ctx: &ToolContext, args: Value) -> Result<ToolOutput> 
 
     let summary = ctx
         .registry
-        .reload_from_dir(&ctx.tools_dir, &ctx.config.forge.allowed_runtimes);
+        .reload_from_dir(&ctx.tools_dir, &ctx.config_snapshot().forge.allowed_runtimes);
 
     if !removed_any {
         return Ok(ToolOutput::err(format!(
@@ -256,15 +255,14 @@ pub async fn execute_dynamic_tool(
     arguments: Value,
 ) -> Result<ToolOutput> {
     let cwd = ctx
-        .sandbox
         .primary_root()
-        .map(|p| p.to_path_buf())
         .unwrap_or_else(|_| ctx.tools_dir.clone());
 
+    let cfg = ctx.config_snapshot();
     let timeout_ms = tool
         .timeout_ms
-        .unwrap_or(ctx.config.forge.default_timeout_ms)
-        .clamp(100, ctx.config.forge.max_timeout_ms);
+        .unwrap_or(cfg.forge.default_timeout_ms)
+        .clamp(100, cfg.forge.max_timeout_ms);
 
     let payload = serde_json::to_vec(&arguments)?;
     let script_arg = vec![tool.script_path.to_string_lossy().to_string()];
@@ -282,7 +280,7 @@ pub async fn execute_dynamic_tool(
         Some(&env),
         Some(&payload),
         Duration::from_millis(timeout_ms),
-        ctx.config.exec.max_output_bytes,
+        cfg.exec.max_output_bytes,
     )
     .await?;
 

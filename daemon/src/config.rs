@@ -185,6 +185,21 @@ pub fn tools_dir_path(home: &Path) -> PathBuf {
     home.join("tools")
 }
 
+pub fn logs_dir_path(home: &Path) -> PathBuf {
+    home.join("logs")
+}
+
+pub fn save_config(home: &Path, cfg: &AnimaConfig) -> Result<()> {
+    fs::create_dir_all(home)?;
+    let cfg_path = config_file_path(home);
+    let rendered = toml::to_string_pretty(cfg).context("failed to serialize AnimaConfig")?;
+    let header = "# Anima daemon configuration\n\
+                  # Edit allowed_roots or upstreams, or grant capabilities live via Anima Bridge.\n\n";
+    atomic_write(&cfg_path, format!("{header}{rendered}").as_bytes())
+        .with_context(|| format!("failed to write {}", cfg_path.display()))?;
+    Ok(())
+}
+
 /// Initialize `~/.anima/config.toml` and `~/.anima/tools/`.
 pub fn init_home(home: &Path, roots: &[PathBuf], force: bool) -> Result<AnimaConfig> {
     fs::create_dir_all(home)

@@ -99,9 +99,13 @@ test('AnimaWsClient negotiates mcp-v1, executes RPC, and fires onToolsChanged', 
   assert.ok(addr && typeof addr !== 'string');
 
   let listChangedFired = false;
+  const grantEvents: Array<{ method: string; id: string }> = [];
   const client = new AnimaWsClient(`ws://127.0.0.1:${addr.port}/ws`, {
     onToolsChanged: () => {
       listChangedFired = true;
+    },
+    onGrantEvent: (method, grant) => {
+      grantEvents.push({ method, id: grant.id });
     },
   });
 
@@ -114,9 +118,26 @@ test('AnimaWsClient negotiates mcp-v1, executes RPC, and fires onToolsChanged', 
     socketRef!.write(
       encodeWsTextFrame(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })),
     );
+    socketRef!.write(
+      encodeWsTextFrame(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'notifications/anima/grant_requested',
+          params: {
+            id: 'grant-99',
+            action: { kind: 'add_root', path: '/tmp/extra' },
+            reason: 'Need extra directory',
+            status: 'pending',
+            created_at_epoch_ms: 1,
+            expires_at_epoch_ms: 2,
+          },
+        }),
+      ),
+    );
 
     await new Promise(r => setTimeout(r, 80));
     assert.equal(listChangedFired, true);
+    assert.deepEqual(grantEvents, [{ method: 'notifications/anima/grant_requested', id: 'grant-99' }]);
     const refreshed = await client.listTools();
     assert.deepEqual(refreshed.map(t => t.name), ['read_file', 'forged_tool']);
   } finally {

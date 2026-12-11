@@ -33,15 +33,18 @@
 
 **Anima** 是一個 **100% 原創、全倉庫 MIT 授權**、本機優先的高效能 MCP（Model Context Protocol）平台，由單一靜態 Rust 守護行程（**`anima`**）與極簡 Shadow-DOM 瀏覽器擴充功能（**`Anima Bridge`**）組成。它徹底取代笨重的 `Node Proxy + server-filesystem + desktop-commander` 組合，將網頁端 AI（Gemini、Google AI Studio、ChatGPT、Claude）直接安全地接上你的本機工作區，支援聚合任意外部 `stdio` MCP 伺服器、透過 BM25 精準路由大量工具，並讓 AI 在對話中途現場鍛造與熱掛載新工具。
 
-## 一覽對比
+## 一覽對比矩陣
 
-| 維度 | 傳統多代理架構 | **Anima v0.2** |
-| --- | --- | --- |
-| **執行期體積** | Node.js 代理 + 多個獨立檔案／終端機 MCP 服務 | **單一靜態 Rust 二進位**（`anima`），毫秒級冷啟動且零執行期依賴 |
-| **瀏覽器擴充功能** | 龐大的第三方魔改包，含多餘遙測與相依漏洞 | **100% 原創 Shadow-DOM React MV3 擴充功能**（`Anima Bridge`），零依賴漏洞 |
-| **熱重載體驗** | 重啟代理、重整網頁、人工勾選新工具 | **`notify` 150ms 防抖** &rarr; WS/SSE 推送 `list_changed` &rarr; **零閃爍自動啟用 + 提示** |
-| **外部 MCP 與搜碼** | 需另搭 Proxy 與預裝系統 `rg` | 內建 **`.gitignore` 感知搜碼 (`search_code` / `find_files`)**、**Stdio 多路複用器**與 **BM25 路由** |
-| **安全與風控** | 整檔覆寫浪費 Token、缺乏執行審批 | **原子 FS + Unified Diff + 原生資源回收桶**、**行程群組 `SIGKILL`** 與 **UI 高危審批閘門** |
+| 維度 | `MCP-SuperAssistant` | `MCP-SuperAssistant-G` | **Anima (`v0.2`)** |
+| --- | --- | --- | --- |
+| **本機執行架構** | Node.js 代理 + 多個獨立檔案／終端機 MCP 服務 | 依賴 Node.js 本機代理與外部 MCP 服務 | **單一靜態 Rust 二進位**（`anima`），毫秒級冷啟動、零執行期依賴 |
+| **瀏覽器擴充功能** | 原版 MV3 擴充橋接 | 強化多輪對話體驗的 MV3 分支（優化 Gemini / AI Studio） | **100% 原創 Shadow-DOM React MV3 擴充功能**（`Anima Bridge`），僅 25 個 npm 依賴、0 漏洞 |
+| **傳輸協定與保活** | SSE / WebSocket 本機橋接 | SSE / WS + 精簡指令壓縮 | **WS (`mcp-v1`) 主通道 + SSE 備援 + HTTP Sidecar + MV3 `chrome.alarms` 心跳保活** |
+| **內建本機工具引擎** | 仰賴外部 MCP 伺服器 | 仰賴外部 MCP 伺服器 | **內建 13 個 P0 工具**：原子 FS、行切片讀取、`dry_run` Diff 修補、原生回收桶、`.gitignore` 搜碼/尋檔、`SIGKILL` 指令隔離、Tool Forge、`propose_capability` |
+| **熱重載與自生成** | 需重啟代理或手動重整 | 自動勾選新發現的工具 | **`notify` 150ms 防抖 + Tool Forge（`python3`/`bash`/`sh`）+ 推送 `list_changed` 無感自動啟用** |
+| **對話內授權擴展能力** | 不支援 | 不支援 | **兩階段 `propose_capability`**：AI 於對話中提議 `add_root` / `mount_upstream` / `unmount_upstream` / `forge_tool`，使用者點擊側邊欄 **Authorize & Activate** 即刻生效免重啟 |
+| **外部 MCP 與意圖路由** | 依賴外部代理聚合 | 依賴外部代理聚合 | **Rust 守護行程內建 Stdio 多路複用器（`[[upstreams]]`）+ BM25 Top-K 路由器（`POST /api/route-tools`）** |
+| **執行體驗與風控審計** | 單次解析與插入 | 強化多輪單塊顯示 | **多呼叫並行執行合併為單一 `<anima_result>`**、提示詞回顯過濾、SPA 歷史防重播、草稿保護自動送出、ProseMirror/Quill 換行安全寫入、**UI 高危審批閘門 + JSONL 審計日誌** |
 
 ---
 
@@ -51,15 +54,15 @@
 flowchart LR
     subgraph Browser["1. 前端控制層 — Anima Bridge（100% MIT, Shadow DOM）"]
         DOM["多站點適配層\nGemini · AI Studio · ChatGPT · Claude"]
-        UI["Shadow DOM 側邊欄\nForged / Upstream / Built-in · 原始碼預覽 · 高危審批"]
-        Clients["原生 WS (mcp-v1) 與 SSE 用戶端\n收到 list_changed 自動啟用未知新工具"]
+        UI["Shadow DOM 側邊欄\nTools · 能力授權卡 · 高危審批 · 動態與審計"]
+        Clients["原生 WS (mcp-v1) 與 SSE 用戶端\n自動啟用未知新工具 · MV3 Alarms 保活"]
         DOM <--> UI <--> Clients
     end
 
     subgraph Gateway["2. 本機迴環通訊層 — 127.0.0.1:3006"]
         WS["WS /ws, /message\n全雙工 mcp-v1"]
         SSE["SSE /sse + POST /message\n202 Accepted 非同步派發"]
-        API["HTTP 介面\nGET /api/tools · POST /api/route-tools · GET /health"]
+        API["HTTP Sidecar 介面\n/api/tools · /api/route-tools · /api/grants/* · /api/audit · /api/config"]
         Guard["安全守衛\nOrigin 白名單 + Bearer / ?token="]
     end
 
@@ -68,7 +71,8 @@ flowchart LR
         Registry["三層註冊表 (RwLock)\nBuilt-in · Forged · Upstream + 150ms 監聽器"]
         Router["BM25 意圖路由器\nASCII + 中日韓文分詞器"]
         Sandbox["PathSandbox + CommandGuard\ncanonicalize + 正則黑名單"]
-        Core["12 個 P0 工具\n原子 FS · 資源回收桶 · search_code · exec_command"]
+        GrantsAudit["GrantManager + AuditLogger\n兩階段授權 + logs/audit.jsonl"]
+        Core["13 個 P0 工具\n原子 FS · 回收桶 · search_code · exec_command · propose_capability"]
         Forge["Tool Forge 執行期\n~/.anima/tools/*.toml + stdin/stdout"]
         Upstreams["外部 Stdio 多路複用器\n[[upstreams]] 子行程聚合"]
 
@@ -77,11 +81,15 @@ flowchart LR
         RPC --> Forge
         RPC --> Upstreams
         Core --> Sandbox
+        Core --> GrantsAudit
         Forge -->|原子 rename| Registry
         Upstreams -->|命名空間 & list_changed| Registry
+        GrantsAudit -->|動態 add_root / mount / forge| Registry
         Registry --> Router
         Registry -->|廣播 ToolsChanged| WS
         Registry -->|廣播 ToolsChanged| SSE
+        GrantsAudit -->|廣播 GrantEvent| WS
+        GrantsAudit -->|廣播 GrantEvent| SSE
     end
 
     Clients <--> WS
@@ -92,11 +100,43 @@ flowchart LR
     API --> Guard
 ```
 
+### Daemon ↔ Extension 對接協議規範
+
+| 通訊層 | 方向與用途 | 實際協定與介面 |
+| --- | --- | --- |
+| **`WS /ws`（`mcp-v1`）與 `SSE /sse`** | 雙向 JSON-RPC 2.0 與即時推播 | 處理 `initialize`（`listChanged: true`）、`tools/list`、`tools/call`、`ping`，以及伺服端主動推播 `notifications/tools/list_changed`、`notifications/anima/grant_requested`、`notifications/anima/grant_resolved` |
+| **HTTP Sidecar（`127.0.0.1:3006`）** | 快照、BM25 路由、授權與審計 | `GET /api/tools`、`POST /api/route-tools`、`GET /api/grants`、`POST /api/grants/{id}/approve`、`POST /api/grants/{id}/deny`、`GET /api/audit`、`GET /api/config` |
+| **MV3 擴充內部訊息匯流排** | Background ↔ Content Script (`Sidebar`) | `ANIMA_GET_STATE`、`ANIMA_CALL_TOOL`、`ANIMA_APPROVE_GRANT`、`ANIMA_DENY_GRANT`、`ANIMA_GET_AUDIT`、`ANIMA_ROUTE_TOOLS`，搭配推播 `ANIMA_STATE_UPDATED` 與 `ANIMA_GRANT_EVENT` |
+
+### 對話驅動兩階段能力授權流程
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant LLM as "網頁 AI (Gemini / ChatGPT / Claude)"
+    participant Ext as "Anima Bridge (Content + Background)"
+    participant User as "開發者使用者 (側邊欄授權卡)"
+    participant Daemon as "Anima Rust 守護行程 (:3006)"
+
+    LLM->>Ext: 輸出 "<anima_call name='propose_capability'>" (add_root / mount_upstream / forge_tool)
+    Ext->>Daemon: JSON-RPC tools/call "propose_capability"
+    Daemon->>Daemon: 校驗並建立 PendingGrant (10 分鐘 TTL)
+    Daemon-->>Ext: 推播 "notifications/anima/grant_requested" (WS / SSE)
+    Ext-->>User: 浮動按鈕閃爍 "Auth" 徽章並展示授權卡片
+    User->>Ext: 點擊 "Authorize & Activate"
+    Ext->>Daemon: "POST /api/grants/{id}/approve" (經 Origin + Bearer Token 校驗)
+    Daemon->>Daemon: 寫入 config.toml / tools/*、即時擴充沙箱或掛載 Upstream、寫入 audit.jsonl
+    Daemon-->>Ext: 推播 "notifications/tools/list_changed" + 回傳 GrantApprovalResult
+    Ext->>Ext: 靜默自動勾選新工具並格式化 "<anima_result>"
+    Ext-->>LLM: 回填解鎖後的目錄路徑與新工具 Schema
+    LLM->>Ext: 下一輪對話即可直接呼叫新能力，全程免重啟
+```
+
 ---
 
 ## 內建核心工具
 
-以下 12 個 P0 內建工具皆受 `PathSandbox` 與 `CommandGuard` 嚴格保護。
+以下 13 個 P0 內建工具皆受 `PathSandbox` 與 `CommandGuard` 嚴格保護。
 
 ### 原子檔案、程式碼檢索與資源回收桶
 
@@ -119,6 +159,7 @@ flowchart LR
 | `forge_tool` | 建立／更新動態工具 | 先原子寫入可執行腳本再寫 `.toml` 清單，隨即重載並推送 `notifications/tools/list_changed` |
 | `unforge_tool` | 卸載動態工具 | 移除 `~/.anima/tools/` 下的清單與腳本並同步通知用戶端 |
 | `list_forged_tools` | 檢視目前動態工具 | 列出執行期、Schema、進入點與可選原始碼（`include_code: true`） |
+| `propose_capability` | 申請動態擴展能力 | 提議 `add_root`、`mount_upstream`、`unmount_upstream` 或 `forge_tool`，於 `Anima Bridge` 等待使用者一鍵授權後即時啟用 |
 
 ---
 
@@ -215,26 +256,27 @@ chmod +x ~/.anima/tools/*.py
 2. **Origin 與 Token 守衛**：僅放行無 `Origin` 的 CLI 用戶端、`chrome-extension://`、`moz-extension://`、`localhost`、`127.0.0.1` 與自訂 `allowed_origins`（否則回傳 `403`）；可選設定 `auth_token` 強制 Bearer / `?token=` 驗證。
 3. **符號連結規範化沙箱**：讀取皆經 `fs::canonicalize()`，寫入回溯至最深層已存在父目錄並拒絕 `..`。
 4. **預設資源回收桶與根目錄保護**：`delete_file` 預設送至原生資源回收桶，並永遠禁止刪除 `allowed_roots`。
-5. **行程群組隔離與 UI 風控閘門**：子行程運行於獨立 Unix 行程群組（超時以 `SIGKILL` 整組清理），且擴充功能預設攔截 `exec_command` / `delete_file` 等待確認。
+5. **行程群組隔離與 UI 風控閘門**：子行程運行於獨立 Unix 行程群組（超時以 `SIGKILL` 整組清理），且擴充功能預設攔截 `exec_command` / `delete_file` / `forge_tool` / `unforge_tool` 等待確認。
+6. **兩階段能力授權與 JSONL 審計日誌**：對話中提出的擴展請求（`add_root`、`mount_upstream`、`unmount_upstream`、`forge_tool`）在獲得側邊欄授權前不會生效（10 分鐘逾時）；所有工具呼叫與授權異動皆寫入 `~/.anima/logs/audit.jsonl`（可經 `GET /api/audit` 或 `anima logs` 檢視）。
 
 ---
 
 ## 驗證與測試
 
 ```bash
-# 1. Rust 單元測試、整合測試與 Release 建置
+# 1. Rust 單元測試與整合測試（13 項測試）+ Release 建置
 cd anima/daemon
-cargo test
-cargo build --release
+cargo test --offline
+cargo build --release --offline
 
-# 2. 瀏覽器擴充功能安全審計、型別檢查、單元測試與建置
+# 2. 瀏覽器擴充功能安全審計、型別檢查、單元測試（11 項測試）與建置
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
 pnpm test
 pnpm build
 
-# 3. 跨端全鏈路 E2E 驗證（WS + SSE + 外部 MCP + BM25 + Tool Forge + Starter Pack）
+# 3. 跨端全鏈路 E2E 驗證（WS + SSE + 外部 MCP + BM25 + Tool Forge + 能力授權 + 審計日誌）
 cd ..
 node scripts/verify-e2e.mjs
 ```

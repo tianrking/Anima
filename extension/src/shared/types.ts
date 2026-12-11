@@ -48,7 +48,65 @@ export const DEFAULT_BRIDGE_SETTINGS: BridgeSettings = {
   bm25TopK: 15,
 };
 
-export const HIGH_RISK_TOOLS = new Set(['exec_command', 'delete_file']);
+export const HIGH_RISK_TOOLS = new Set([
+  'exec_command',
+  'delete_file',
+  'forge_tool',
+  'unforge_tool',
+]);
+
+export type GrantAction =
+  | { kind: 'add_root'; path: string }
+  | {
+      kind: 'mount_upstream';
+      name: string;
+      command: string;
+      args: string[];
+      env: Record<string, string>;
+      timeout_ms?: number;
+    }
+  | { kind: 'unmount_upstream'; name: string }
+  | {
+      kind: 'forge_tool';
+      name: string;
+      description: string;
+      runtime: string;
+      input_schema: Record<string, unknown>;
+      code: string;
+      timeout_ms?: number;
+    };
+
+export interface PendingGrant {
+  id: string;
+  created_at_epoch_ms: number;
+  expires_at_epoch_ms: number;
+  reason: string;
+  action: GrantAction;
+  status: 'pending' | 'approved' | 'denied' | 'expired';
+}
+
+export interface GrantApprovalResult {
+  ok: boolean;
+  grant?: PendingGrant;
+  added_root?: string;
+  activated_tools?: Array<{
+    name: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+  }>;
+  message?: string;
+  error?: string;
+}
+
+export interface AuditEntry {
+  timestamp_ms: number;
+  event: string;
+  target: string;
+  origin?: string;
+  duration_ms?: number;
+  is_error?: boolean;
+  detail?: string;
+}
 
 export interface ParsedToolCall {
   id: string;
@@ -77,6 +135,7 @@ export interface DaemonSnapshot {
   tools: AnimaTool[];
   counts: ToolCounts;
   hotLoadedNames: string[];
+  pendingGrants: PendingGrant[];
 }
 
 export type RuntimeRequest =
@@ -87,7 +146,10 @@ export type RuntimeRequest =
   | { type: 'ANIMA_CALL_TOOL'; name: string; arguments: Record<string, unknown> }
   | { type: 'ANIMA_ROUTE_TOOLS'; query: string; topK: number; alwaysInclude: string[] }
   | { type: 'ANIMA_GET_SETTINGS' }
-  | { type: 'ANIMA_SAVE_SETTINGS'; settings: Partial<BridgeSettings> };
+  | { type: 'ANIMA_SAVE_SETTINGS'; settings: Partial<BridgeSettings> }
+  | { type: 'ANIMA_APPROVE_GRANT'; id: string }
+  | { type: 'ANIMA_DENY_GRANT'; id: string }
+  | { type: 'ANIMA_GET_AUDIT'; limit?: number };
 
 export type RuntimeBroadcast = {
   type: 'ANIMA_STATE_UPDATED';

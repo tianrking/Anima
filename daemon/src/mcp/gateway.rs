@@ -1,7 +1,7 @@
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, State,
+        Path as AxumPath, Query, State,
     },
     http::{header, HeaderMap, Method, StatusCode},
     response::{
@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    Arc, RwLock as StdRwLock,
 };
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, RwLock};
@@ -26,25 +26,34 @@ use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 use crate::config::AnimaConfig;
-use crate::mcp::protocol::{tools_list_changed_notification, McpDispatcher};
+use crate::grants::GrantEvent;
+use crate::mcp::protocol::{grant_notification, tools_list_changed_notification, McpDispatcher};
 use crate::registry::{route_tools, RegistryEvent, ToolRegistry};
+use crate::tools::ToolContext;
 
 #[derive(Clone)]
 pub struct GatewayState {
-    pub config: Arc<AnimaConfig>,
+    pub config: Arc<StdRwLock<AnimaConfig>>,
     pub dispatcher: McpDispatcher,
     pub registry: ToolRegistry,
+    pub ctx: ToolContext,
     pub sse_sessions: Arc<RwLock<HashMap<String, mpsc::Sender<String>>>>,
     pub ws_sessions: Arc<AtomicUsize>,
     pub started_at: Instant,
 }
 
 impl GatewayState {
-    pub fn new(config: Arc<AnimaConfig>, dispatcher: McpDispatcher, registry: ToolRegistry) -> Self {
+    pub fn new(
+        config: Arc<StdRwLock<AnimaConfig>>,
+        dispatcher: McpDispatcher,
+        registry: ToolRegistry,
+        ctx: ToolContext,
+    ) -> Self {
         Self {
             config,
             dispatcher,
             registry,
+            ctx,
             sse_sessions: Arc::new(RwLock::new(HashMap::new())),
             ws_sessions: Arc::new(AtomicUsize::new(0)),
             started_at: Instant::now(),
@@ -58,6 +67,7 @@ struct AuthQuery {
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
     include_code: Option<bool>,
+    limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,25 +108,29 @@ fn check_security(
     headers: &HeaderMap,
     query_token: Option<&str>,
 ) -> Result<(), (StatusCode, &'static str)> {
+    let (allowed_origins, expected_token) = {
+        let cfg = state.config.read().unwrap();
+        (cfg.server.allowed_origins.clone(), cfg.server.auth_token.trim().to_string())
+    };
+
     if let Some(origin_val) = headers.get(header::ORIGIN) {
         let origin_str = origin_val
             .to_str()
             .map_err(|_| (StatusCode::FORBIDDEN, "Invalid Origin header"))?;
-        if !is_origin_allowed(origin_str, &state.config.server.allowed_origins) {
+        if !is_origin_allowed(origin_str, &allowed_origins) {
             tracing::warn!("rejected request from disallowed origin: {origin_str}");
             return Err((StatusCode::FORBIDDEN, "Origin not allowed"));
         }
     }
 
-    let expected = state.config.server.auth_token.trim();
-    if !expected.is_empty() {
+    if !expected_token.is_empty() {
         let bearer_ok = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.strip_prefix("Bearer "))
-            .map(|tok| tok.trim() == expected)
+            .map(|tok| tok.trim() == expected_token)
             .unwrap_or(false);
-        let query_ok = query_token.map(|t| t == expected).unwrap_or(false);
+        let query_ok = query_token.map(|t| t == expected_token).unwrap_or(false);
         if !bearer_ok && !query_ok {
             return Err((StatusCode::UNAUTHORIZED, "Missing or invalid auth token"));
         }
@@ -139,6 +153,11 @@ pub fn build_router(state: GatewayState) -> Router {
         .route("/health", get(health_handler))
         .route("/api/tools", get(api_tools_handler))
         .route("/api/route-tools", post(api_route_tools_handler))
+        .route("/api/grants", get(api_grants_list_handler))
+        .route("/api/grants/{id}/approve", post(api_grant_approve_handler))
+        .route("/api/grants/{id}/deny", post(api_grant_deny_handler))
+        .route("/api/audit", get(api_audit_handler))
+        .route("/api/config", get(api_config_handler))
         .route("/ws", get(ws_handler))
         .route("/sse", get(sse_handler))
         .route("/message", get(ws_handler).post(message_post_handler))
@@ -223,6 +242,105 @@ async fn api_route_tools_handler(
     .into_response()
 }
 
+async fn api_grants_list_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+    Json(json!({ "pending": state.ctx.grants.list_pending() })).into_response()
+}
+
+async fn api_grant_approve_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+    match state.ctx.grants.approve(&id, &state.ctx).await {
+        Ok(res) => Json(json!({
+            "ok": true,
+            "grant": res.grant,
+            "added_root": res.added_root,
+            "activated_tools": res.activated_tools,
+            "message": res.message
+        }))
+        .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_grant_deny_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+    match state.ctx.grants.deny(&id, &state.ctx) {
+        Ok(grant) => Json(json!({ "ok": true, "grant": grant })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_audit_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+    let limit = query.limit.unwrap_or(50);
+    Json(json!({ "entries": state.ctx.audit.recent(limit) })).into_response()
+}
+
+async fn api_config_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+    let cfg = state.config.read().unwrap().clone();
+    let upstreams: Vec<_> = cfg
+        .upstreams
+        .iter()
+        .map(|u| {
+            json!({
+                "name": u.name,
+                "command": u.command,
+                "args": u.args,
+                "enabled": u.enabled,
+                "timeout_ms": u.timeout_ms,
+                "env_keys": u.env.keys().collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    Json(json!({
+        "server": { "host": cfg.server.host, "port": cfg.server.port, "auth_enabled": !cfg.server.auth_token.is_empty() },
+        "security": { "allowed_roots": cfg.security.allowed_roots, "allow_permanent_delete": cfg.security.allow_permanent_delete },
+        "upstreams": upstreams
+    }))
+    .into_response()
+}
+
 async fn ws_handler(
     State(state): State<GatewayState>,
     headers: HeaderMap,
@@ -258,8 +376,9 @@ async fn handle_ws_connection(socket: WebSocket, state: GatewayState) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(128);
     let mut reg_rx = state.registry.subscribe();
+    let mut grant_rx = state.ctx.grants.subscribe();
 
-    // Writer task: forwards RPC responses, tools/list_changed pushes, and Ping frames.
+    // Writer task: forwards RPC responses, tools/list_changed & grant pushes, and Ping frames.
     let writer_handle = tokio::spawn(async move {
         let mut ping_interval = tokio::time::interval(Duration::from_secs(20));
         ping_interval.tick().await;
@@ -277,18 +396,30 @@ async fn handle_ws_connection(socket: WebSocket, state: GatewayState) {
                 }
                 reg_evt = reg_rx.recv() => {
                     match reg_evt {
-                        Ok(RegistryEvent::ToolsChanged) => {
+                        Ok(RegistryEvent::ToolsChanged) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             let notif = tools_list_changed_notification();
                             if ws_sender.send(Message::Text(notif.into())).await.is_err() {
                                 break;
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            let notif = tools_list_changed_notification();
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                grant_evt = grant_rx.recv() => {
+                    match grant_evt {
+                        Ok(GrantEvent::Requested(g)) => {
+                            let notif = grant_notification("notifications/anima/grant_requested", &g);
                             if ws_sender.send(Message::Text(notif.into())).await.is_err() {
                                 break;
                             }
                         }
+                        Ok(GrantEvent::Resolved(g)) => {
+                            let notif = grant_notification("notifications/anima/grant_resolved", &g);
+                            if ws_sender.send(Message::Text(notif.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
@@ -368,6 +499,7 @@ async fn sse_handler(
         .insert(session_id.clone(), tx);
 
     let reg_rx = state.registry.subscribe();
+    let grant_rx = state.ctx.grants.subscribe();
     let endpoint_uri = match query.token.as_deref().filter(|t| !t.is_empty()) {
         Some(tok) => format!("/message?sessionId={session_id}&token={tok}"),
         None => format!("/message?sessionId={session_id}"),
@@ -383,6 +515,7 @@ async fn sse_handler(
         endpoint_uri: String,
         rx: mpsc::Receiver<String>,
         reg_rx: tokio::sync::broadcast::Receiver<RegistryEvent>,
+        grant_rx: tokio::sync::broadcast::Receiver<GrantEvent>,
         _guard: SseSessionGuard,
     }
 
@@ -391,6 +524,7 @@ async fn sse_handler(
         endpoint_uri,
         rx,
         reg_rx,
+        grant_rx,
         _guard: guard,
     };
 
@@ -419,6 +553,20 @@ async fn sse_handler(
                             let evt = Event::default().event("message").data(tools_list_changed_notification());
                             return Some((Ok::<Event, Infallible>(evt), st));
                         }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    }
+                }
+                grant_evt = st.grant_rx.recv() => {
+                    match grant_evt {
+                        Ok(GrantEvent::Requested(g)) => {
+                            let evt = Event::default().event("message").data(grant_notification("notifications/anima/grant_requested", &g));
+                            return Some((Ok::<Event, Infallible>(evt), st));
+                        }
+                        Ok(GrantEvent::Resolved(g)) => {
+                            let evt = Event::default().event("message").data(grant_notification("notifications/anima/grant_resolved", &g));
+                            return Some((Ok::<Event, Infallible>(evt), st));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                     }
                 }

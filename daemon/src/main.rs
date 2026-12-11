@@ -6,8 +6,9 @@ use std::process::Command as StdCommand;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+use anima::audit::AuditLogger;
 use anima::build_runtime;
-use anima::config::{config_file_path, init_home, load_or_init, resolve_home, tools_dir_path};
+use anima::config::{config_file_path, init_home, load_or_init, logs_dir_path, resolve_home, tools_dir_path};
 use anima::registry::ToolRegistry;
 use anima::sandbox::PathSandbox;
 use anima::service::{install_service, status_service, uninstall_service};
@@ -61,6 +62,13 @@ enum Commands {
     Service {
         #[command(subcommand)]
         action: ServiceCommands,
+    },
+    /// View recent tool call and capability authorization audit logs
+    Logs {
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
     },
 }
 
@@ -282,6 +290,27 @@ async fn main() -> Result<()> {
                 status_service(&home_dir)?;
             }
         },
+        Commands::Logs { home, limit } => {
+            let home_dir = resolve_home(home.as_deref())?;
+            let audit = AuditLogger::new(&logs_dir_path(&home_dir));
+            let entries = audit.recent(limit);
+            if entries.is_empty() {
+                println!("No audit log entries found in {}", logs_dir_path(&home_dir).display());
+            } else {
+                for e in entries {
+                    println!(
+                        "[{}] {:<16} target={:<22} origin={:<8} err={:<5} {}ms {}",
+                        e.timestamp_ms,
+                        e.event,
+                        e.target,
+                        e.origin.as_deref().unwrap_or("-"),
+                        e.is_error.map(|b| b.to_string()).unwrap_or_else(|| "-".into()),
+                        e.duration_ms.map(|d| d.to_string()).unwrap_or_else(|| "-".into()),
+                        e.detail.as_deref().unwrap_or("")
+                    );
+                }
+            }
+        }
     }
 
     Ok(())

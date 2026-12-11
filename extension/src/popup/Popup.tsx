@@ -15,6 +15,7 @@ const Popup: React.FC = () => {
     tools: [],
     counts: { total: 0, builtin: 0, forged: 0, upstream: 0 },
     hotLoadedNames: [],
+    pendingGrants: [],
   });
 
   useEffect(() => {

@@ -4,8 +4,11 @@ import { resolveToolEnablement } from '../shared/toolEnablement.ts';
 import {
   DEFAULT_BRIDGE_SETTINGS,
   type AnimaTool,
+  type AuditEntry,
   type BridgeSettings,
   type DaemonSnapshot,
+  type GrantApprovalResult,
+  type PendingGrant,
   type RuntimeBroadcast,
   type RuntimeRequest,
   type ToolCounts,
@@ -14,6 +17,7 @@ import {
 const SETTINGS_KEY = 'anima.bridge.settings';
 const ENABLED_TOOLS_KEY = 'anima.bridge.enabledTools';
 const KNOWN_TOOLS_KEY = 'anima.bridge.knownTools';
+const KEEPALIVE_ALARM = 'anima-sw-keepalive';
 
 let settings: BridgeSettings = { ...DEFAULT_BRIDGE_SETTINGS };
 let client: McpTransportClient | null = null;
@@ -27,6 +31,7 @@ let snapshot: DaemonSnapshot = {
   tools: [],
   counts: { total: 0, builtin: 0, forged: 0, upstream: 0 },
   hotLoadedNames: [],
+  pendingGrants: [],
 };
 
 function computeHttpBaseUrl(transportUrl: string): string {
@@ -35,6 +40,23 @@ function computeHttpBaseUrl(transportUrl: string): string {
   u.pathname = '';
   u.search = '';
   return u.toString().replace(/\/$/, '');
+}
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (settings.authToken.trim()) {
+    headers.Authorization = `Bearer ${settings.authToken.trim()}`;
+  }
+  return headers;
+}
+
+async function daemonFetch(pathAndQuery: string, init?: RequestInit): Promise<Response> {
+  const base = computeHttpBaseUrl(settings.serverUrl);
+  const url = appendAuthTokenToUrl(`${base}${pathAndQuery}`, settings.authToken);
+  return fetch(url, {
+    ...init,
+    headers: authHeaders(init?.headers as Record<string, string> | undefined),
+  });
 }
 
 async function loadSettings(): Promise<BridgeSettings> {
@@ -74,16 +96,20 @@ async function broadcastSnapshot(): Promise<void> {
   }
 }
 
-async function fetchDetailedTools(): Promise<{ tools: AnimaTool[]; counts: ToolCounts }> {
-  const base = computeHttpBaseUrl(settings.serverUrl);
-  const url = appendAuthTokenToUrl(`${base}/api/tools?include_code=true`, settings.authToken);
-  const headers: Record<string, string> = {};
-  if (settings.authToken.trim()) {
-    headers.Authorization = `Bearer ${settings.authToken.trim()}`;
-  }
-
+async function fetchPendingGrants(): Promise<PendingGrant[]> {
   try {
-    const res = await fetch(url, { headers });
+    const res = await daemonFetch('/api/grants');
+    if (!res.ok) return snapshot.pendingGrants;
+    const data = (await res.json()) as { pending?: PendingGrant[] };
+    return Array.isArray(data.pending) ? data.pending : [];
+  } catch {
+    return snapshot.pendingGrants;
+  }
+}
+
+async function fetchDetailedTools(): Promise<{ tools: AnimaTool[]; counts: ToolCounts }> {
+  try {
+    const res = await daemonFetch('/api/tools?include_code=true');
     if (res.ok) {
       const data = (await res.json()) as { tools?: AnimaTool[]; counts?: ToolCounts };
       if (Array.isArray(data.tools)) {
@@ -148,12 +174,16 @@ async function refreshTools(isHotReload = false): Promise<void> {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     try {
-      const { tools, counts } = await fetchDetailedTools();
+      const [{ tools, counts }, pendingGrants] = await Promise.all([
+        fetchDetailedTools(),
+        fetchPendingGrants(),
+      ]);
       const newlyAdded = await applyToolEnablementSync(tools);
       snapshot = {
         ...snapshot,
         tools,
         counts,
+        pendingGrants,
         hotLoadedNames: isHotReload && newlyAdded.length > 0 ? newlyAdded : snapshot.hotLoadedNames,
       };
       await broadcastSnapshot();
@@ -162,6 +192,21 @@ async function refreshTools(isHotReload = false): Promise<void> {
     }
   })();
   return refreshInFlight;
+}
+
+function handleGrantEvent(method: string, grant: PendingGrant): void {
+  if (method === 'notifications/anima/grant_requested') {
+    const exists = snapshot.pendingGrants.some(g => g.id === grant.id);
+    const nextGrants = exists
+      ? snapshot.pendingGrants.map(g => (g.id === grant.id ? grant : g))
+      : [...snapshot.pendingGrants, grant];
+    snapshot = { ...snapshot, pendingGrants: nextGrants };
+    void broadcastSnapshot();
+  } else if (method === 'notifications/anima/grant_resolved') {
+    const nextGrants = snapshot.pendingGrants.filter(g => g.id !== grant.id);
+    snapshot = { ...snapshot, pendingGrants: nextGrants };
+    void broadcastSnapshot();
+  }
 }
 
 function scheduleReconnect(): void {
@@ -204,11 +249,13 @@ async function connectDaemon(): Promise<void> {
       ? new AnimaSseClient(settings.serverUrl, {
           authToken: settings.authToken,
           onToolsChanged,
+          onGrantEvent: handleGrantEvent,
           onDisconnected,
         })
       : new AnimaWsClient(settings.serverUrl, {
           authToken: settings.authToken,
           onToolsChanged,
+          onGrantEvent: handleGrantEvent,
           onDisconnected,
         });
 
@@ -241,16 +288,9 @@ async function routeToolsViaDaemon(
   topK: number,
   alwaysInclude: string[],
 ): Promise<AnimaTool[]> {
-  const base = computeHttpBaseUrl(settings.serverUrl);
-  const url = appendAuthTokenToUrl(`${base}/api/route-tools`, settings.authToken);
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (settings.authToken.trim()) {
-    headers.Authorization = `Bearer ${settings.authToken.trim()}`;
-  }
-
-  const res = await fetch(url, {
+  const res = await daemonFetch('/api/route-tools', {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, top_k: topK, always_include: alwaysInclude }),
   });
   if (!res.ok) {
@@ -320,6 +360,44 @@ async function handleMessage(msg: RuntimeRequest): Promise<unknown> {
       const routed = await routeToolsViaDaemon(msg.query, msg.topK, msg.alwaysInclude);
       return { ok: true, tools: routed };
     }
+
+    case 'ANIMA_APPROVE_GRANT': {
+      const res = await daemonFetch(`/api/grants/${encodeURIComponent(msg.id)}/approve`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as GrantApprovalResult;
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error ?? `Approve HTTP ${res.status}` };
+      }
+      await refreshTools(true);
+      return data;
+    }
+
+    case 'ANIMA_DENY_GRANT': {
+      const res = await daemonFetch(`/api/grants/${encodeURIComponent(msg.id)}/deny`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as { ok?: boolean; grant?: PendingGrant; error?: string };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error ?? `Deny HTTP ${res.status}` };
+      }
+      snapshot = {
+        ...snapshot,
+        pendingGrants: snapshot.pendingGrants.filter(g => g.id !== msg.id),
+      };
+      await broadcastSnapshot();
+      return { ok: true, grant: data.grant };
+    }
+
+    case 'ANIMA_GET_AUDIT': {
+      const limit = msg.limit ?? 30;
+      const res = await daemonFetch(`/api/audit?limit=${limit}`);
+      if (!res.ok) {
+        return { ok: false, error: `Audit HTTP ${res.status}` };
+      }
+      const data = (await res.json()) as { entries?: AuditEntry[] };
+      return { ok: true, entries: data.entries ?? [] };
+    }
   }
 }
 
@@ -333,6 +411,24 @@ chrome.runtime.onMessage.addListener((msg: RuntimeRequest, _sender, sendResponse
       sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }),
     );
   return true;
+});
+
+// Keepalive alarm prevents MV3 Service Worker dormancy from leaving stale sockets
+chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 });
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name !== KEEPALIVE_ALARM) return;
+  void (async () => {
+    await loadSettings();
+    if (!client || !client.isOpen()) {
+      await connectDaemon();
+      return;
+    }
+    try {
+      await client.ping(4000);
+    } catch {
+      await connectDaemon();
+    }
+  })();
 });
 
 void (async () => {

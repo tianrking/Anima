@@ -1,3 +1,5 @@
+import type { PendingGrant } from '../shared/types.ts';
+
 export interface McpToolDef {
   name: string;
   description?: string;
@@ -41,6 +43,7 @@ export class AnimaWsClient implements McpTransportClient {
   private open = false;
   private url: string;
   private onToolsChanged?: () => void;
+  private onGrantEvent?: (method: string, grant: PendingGrant) => void;
   private onDisconnected?: (reason: string) => void;
 
   constructor(
@@ -48,11 +51,13 @@ export class AnimaWsClient implements McpTransportClient {
     opts?: {
       authToken?: string;
       onToolsChanged?: () => void;
+      onGrantEvent?: (method: string, grant: PendingGrant) => void;
       onDisconnected?: (reason: string) => void;
     },
   ) {
     this.url = appendAuthTokenToUrl(url, opts?.authToken);
     this.onToolsChanged = opts?.onToolsChanged;
+    this.onGrantEvent = opts?.onGrantEvent;
     this.onDisconnected = opts?.onDisconnected;
   }
 
@@ -192,6 +197,15 @@ export class AnimaWsClient implements McpTransportClient {
 
     if (msg?.method === 'notifications/tools/list_changed') {
       this.onToolsChanged?.();
+      return;
+    }
+
+    if (
+      (msg?.method === 'notifications/anima/grant_requested' ||
+        msg?.method === 'notifications/anima/grant_resolved') &&
+      msg?.params
+    ) {
+      this.onGrantEvent?.(msg.method, msg.params as PendingGrant);
       return;
     }
 

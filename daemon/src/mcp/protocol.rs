@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::grants::PendingGrant;
 use crate::tools::{dispatch_tool_call, ToolContext};
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -61,6 +62,15 @@ pub fn tools_list_changed_notification() -> String {
     json!({
         "jsonrpc": "2.0",
         "method": "notifications/tools/list_changed"
+    })
+    .to_string()
+}
+
+pub fn grant_notification(method: &str, grant: &PendingGrant) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": grant
     })
     .to_string()
 }

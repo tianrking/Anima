@@ -162,7 +162,7 @@ impl UpstreamClient {
         Ok(client)
     }
 
-    pub async fn sync_tools(&self, registry: &ToolRegistry) -> Result<usize> {
+    pub async fn sync_tools(&self, registry: &ToolRegistry) -> Result<Vec<ToolDefinition>> {
         let resp = self.request("tools/list", None).await?;
         let tools_arr = resp
             .get("tools")
@@ -171,6 +171,7 @@ impl UpstreamClient {
             .unwrap_or_default();
 
         let mut mapped = Vec::with_capacity(tools_arr.len());
+        let mut defs = Vec::with_capacity(tools_arr.len());
         for item in tools_arr {
             let Some(orig_name) = item.get("name").and_then(|v| v.as_str()) else {
                 continue;
@@ -186,20 +187,21 @@ impl UpstreamClient {
                 .unwrap_or_else(|| json!({ "type": "object" }));
             let namespaced = format!("{}.{}", self.name, orig_name);
 
+            let def = ToolDefinition {
+                name: namespaced,
+                description,
+                input_schema,
+            };
+            defs.push(def.clone());
             mapped.push(UpstreamTool {
-                definition: ToolDefinition {
-                    name: namespaced,
-                    description,
-                    input_schema,
-                },
+                definition: def,
                 upstream_name: self.name.clone(),
                 original_name: orig_name.to_string(),
             });
         }
 
-        let count = mapped.len();
         registry.set_upstream_tools(&self.name, mapped);
-        Ok(count)
+        Ok(defs)
     }
 
     pub async fn call_tool(&self, original_name: &str, arguments: Value) -> Result<ToolOutput> {
@@ -322,23 +324,44 @@ impl UpstreamManager {
             if !cfg.enabled {
                 continue;
             }
-            if cfg.name.trim().is_empty() || cfg.command.trim().is_empty() {
-                tracing::warn!("skipping upstream with empty name or command");
-                continue;
+            if let Err(err) = self.connect_one(cfg, registry).await {
+                tracing::warn!("failed to connect upstream MCP '{}': {}", cfg.name, err);
             }
-            match UpstreamClient::spawn_and_init(cfg, registry.clone()).await {
-                Ok(client) => {
-                    tracing::info!(
-                        "connected upstream MCP '{}' ({})",
-                        cfg.name,
-                        cfg.command
-                    );
-                    self.clients.write().await.insert(cfg.name.clone(), client);
-                }
-                Err(err) => {
-                    tracing::warn!("failed to connect upstream MCP '{}': {}", cfg.name, err);
-                }
-            }
+        }
+    }
+
+    pub async fn connect_one(
+        &self,
+        cfg: &UpstreamConfig,
+        registry: &ToolRegistry,
+    ) -> Result<Vec<ToolDefinition>> {
+        if cfg.name.trim().is_empty() || cfg.command.trim().is_empty() {
+            bail!("upstream name and command must not be empty");
+        }
+        // Shut down any existing client with the same name before re-connecting
+        if let Some(old) = self.clients.write().await.remove(&cfg.name) {
+            old.shutdown().await;
+        }
+        let client = UpstreamClient::spawn_and_init(cfg, registry.clone()).await?;
+        let tools = client.sync_tools(registry).await?;
+        tracing::info!(
+            "connected upstream MCP '{}' ({}) with {} tools",
+            cfg.name,
+            cfg.command,
+            tools.len()
+        );
+        self.clients.write().await.insert(cfg.name.clone(), client);
+        Ok(tools)
+    }
+
+    pub async fn disconnect_one(&self, name: &str, registry: &ToolRegistry) -> bool {
+        let removed = self.clients.write().await.remove(name);
+        registry.set_upstream_tools(name, Vec::new());
+        if let Some(client) = removed {
+            client.shutdown().await;
+            true
+        } else {
+            false
         }
     }
 

@@ -219,6 +219,7 @@ enabled = true
 
     // Connect WebSocket (mcp-v1)
     const wsNotifications = [];
+    const wsGrantEvents = [];
     const wsPending = new Map();
     ws = new WebSocket(wsUrl, ['mcp-v1']);
     await new Promise((resolve, reject) => {
@@ -235,6 +236,13 @@ enabled = true
       const msg = JSON.parse(String(evt.data));
       if (msg.method === 'notifications/tools/list_changed') {
         wsNotifications.push(msg);
+        return;
+      }
+      if (
+        msg.method === 'notifications/anima/grant_requested' ||
+        msg.method === 'notifications/anima/grant_resolved'
+      ) {
+        wsGrantEvents.push(msg);
         return;
       }
       if (msg.id !== undefined && wsPending.has(msg.id)) {
@@ -336,12 +344,119 @@ enabled = true
     assert.ok(sysJson.cpu_count >= 1);
     console.log('[E2E] Starter Forge Pack hot-drop & sys_info execution OK');
 
+    // Chat-driven Two-Phase Capability Expansion: add_root + forge_tool + audit log
+    const extraDir = path.join(tempBase, 'extra_dir');
+    fs.mkdirSync(extraDir, { recursive: true });
+    const secretFile = path.join(extraDir, 'secret.txt');
+    fs.writeFileSync(secretFile, 'authorized from chat\n', 'utf8');
+
+    const blockedRead = await wsRpc(3, 'tools/call', {
+      name: 'read_file',
+      arguments: { path: secretFile },
+    });
+    assert.ok(
+      Boolean(blockedRead.error) || blockedRead.result?.isError === true,
+      'External directory must be blocked before grant',
+    );
+
+    const proposeRootReply = await wsRpc(4, 'tools/call', {
+      name: 'propose_capability',
+      arguments: {
+        kind: 'add_root',
+        path: extraDir,
+        reason: 'Read external notes in E2E',
+      },
+    });
+    assert.equal(proposeRootReply.result.isError, false);
+    const rootGrantJson = JSON.parse(proposeRootReply.result.content[0].text);
+    const rootGrantId = rootGrantJson.grant_id;
+    assert.ok(rootGrantId, 'propose_capability must return grant_id');
+
+    const grantDeadline = Date.now() + 3000;
+    while (
+      Date.now() < grantDeadline &&
+      !wsGrantEvents.some(
+        e => e.method === 'notifications/anima/grant_requested' && e.params?.id === rootGrantId,
+      )
+    ) {
+      await new Promise(r => setTimeout(r, 40));
+    }
+    assert.ok(
+      wsGrantEvents.some(
+        e => e.method === 'notifications/anima/grant_requested' && e.params?.id === rootGrantId,
+      ),
+      'WS must receive notifications/anima/grant_requested for add_root',
+    );
+
+    const listGrantsRes = await fetch(`${baseUrl}/api/grants`);
+    assert.equal(listGrantsRes.status, 200);
+    const listGrantsPayload = await listGrantsRes.json();
+    assert.ok(listGrantsPayload.pending.some(g => g.id === rootGrantId && g.status === 'pending'));
+
+    const approveRootRes = await fetch(`${baseUrl}/api/grants/${rootGrantId}/approve`, {
+      method: 'POST',
+    });
+    assert.equal(approveRootRes.status, 200);
+    const approveRootJson = await approveRootRes.json();
+    assert.equal(approveRootJson.ok, true);
+    assert.ok(approveRootJson.added_root);
+
+    const allowedRead = await wsRpc(5, 'tools/call', {
+      name: 'read_file',
+      arguments: { path: secretFile },
+    });
+    assert.equal(allowedRead.result.isError, false);
+    assert.ok(allowedRead.result.content[0].text.includes('authorized from chat'));
+
+    const proposeForgeReply = await wsRpc(6, 'tools/call', {
+      name: 'propose_capability',
+      arguments: {
+        kind: 'forge_tool',
+        name: 'e2e_chat_forged',
+        description: 'Return greeting',
+        runtime: 'python3',
+        input_schema: { type: 'object', properties: { who: { type: 'string' } }, required: ['who'] },
+        code: 'import json, sys\nd = json.load(sys.stdin)\nprint("hi " + d["who"])',
+        reason: 'Create greeting tool via chat grant',
+      },
+    });
+    assert.equal(proposeForgeReply.result.isError, false);
+    const forgeGrantId = JSON.parse(proposeForgeReply.result.content[0].text).grant_id;
+
+    const approveForgeRes = await fetch(`${baseUrl}/api/grants/${forgeGrantId}/approve`, {
+      method: 'POST',
+    });
+    assert.equal(approveForgeRes.status, 200);
+    const approveForgeJson = await approveForgeRes.json();
+    assert.equal(approveForgeJson.ok, true);
+    assert.ok(approveForgeJson.activated_tools.some(t => t.name === 'e2e_chat_forged'));
+
+    const chatForgedCall = await sse.rpc('tools/call', {
+      name: 'e2e_chat_forged',
+      arguments: { who: 'anima' },
+    });
+    assert.equal(chatForgedCall.result.isError, false);
+    assert.equal(chatForgedCall.result.content[0].text.trim(), 'hi anima');
+
+    const auditRes = await fetch(`${baseUrl}/api/audit?limit=50`);
+    assert.equal(auditRes.status, 200);
+    const auditPayload = await auditRes.json();
+    assert.ok(auditPayload.entries.length > 0);
+    assert.ok(auditPayload.entries.some(e => e.event === 'tool_call'));
+    assert.ok(auditPayload.entries.some(e => e.event === 'grant_approved'));
+    console.log('[E2E] Two-phase chat capability authorization (add_root + forge_tool) & audit log OK');
+
     // Unforge
-    const unforge = await wsRpc(3, 'tools/call', {
+    const unforge = await wsRpc(7, 'tools/call', {
       name: 'unforge_tool',
       arguments: { name: 'e2e_word_count' },
     });
     assert.equal(unforge.result.isError, false);
+    const unforgeChat = await wsRpc(8, 'tools/call', {
+      name: 'unforge_tool',
+      arguments: { name: 'e2e_chat_forged' },
+    });
+    assert.equal(unforgeChat.result.isError, false);
 
     console.log('\n[E2E] ALL CHECKS PASSED');
   } catch (err) {

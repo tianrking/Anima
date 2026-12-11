@@ -38,3 +38,25 @@ test('formats <anima_result> blocks clearly', () => {
   assert.match(out, /hello world/);
   assert.match(out, /<\/anima_result>/);
 });
+
+test('ignores [Anima Local MCP Tools] instruction echoes and template placeholders', () => {
+  const text = [
+    '[Anima Local MCP Tools]',
+    'To call any tool, emit an XML block:',
+    '<anima_call id="call_1" name="tool_name">',
+    '{"param": "value"}',
+    '</anima_call>',
+    '[/Anima Local MCP Tools]',
+    '',
+    'Real call:',
+    '<anima_call id="real_1" name="list_dir">',
+    '{"path": "."}',
+    '</anima_call>',
+  ].join('\n');
+
+  const calls = parseAnimaCalls(text);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].id, 'real_1');
+  assert.equal(calls[0].name, 'list_dir');
+  assert.deepEqual(calls[0].arguments, { path: '.' });
+});
