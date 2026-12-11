@@ -1,0 +1,405 @@
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Query, State,
+    },
+    http::{header, HeaderMap, Method, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::get,
+    Json, Router,
+};
+use futures::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, RwLock};
+use tower_http::cors::{Any, CorsLayer};
+use uuid::Uuid;
+
+use crate::config::AnimaConfig;
+use crate::mcp::protocol::{tools_list_changed_notification, McpDispatcher};
+use crate::registry::{RegistryEvent, ToolRegistry};
+
+#[derive(Clone)]
+pub struct GatewayState {
+    pub config: Arc<AnimaConfig>,
+    pub dispatcher: McpDispatcher,
+    pub registry: ToolRegistry,
+    pub sse_sessions: Arc<RwLock<HashMap<String, mpsc::Sender<String>>>>,
+    pub ws_sessions: Arc<AtomicUsize>,
+    pub started_at: Instant,
+}
+
+impl GatewayState {
+    pub fn new(config: Arc<AnimaConfig>, dispatcher: McpDispatcher, registry: ToolRegistry) -> Self {
+        Self {
+            config,
+            dispatcher,
+            registry,
+            sse_sessions: Arc::new(RwLock::new(HashMap::new())),
+            ws_sessions: Arc::new(AtomicUsize::new(0)),
+            started_at: Instant::now(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AuthQuery {
+    token: Option<String>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+}
+
+fn is_origin_allowed(origin: &str, extra_allowed: &[String]) -> bool {
+    if origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://") {
+        return true;
+    }
+    let is_local_http = |prefix: &str| -> bool {
+        if origin == prefix {
+            return true;
+        }
+        if let Some(rest) = origin.strip_prefix(prefix) {
+            return rest.starts_with(':')
+                && rest[1..].chars().all(|c| c.is_ascii_digit())
+                && !rest[1..].is_empty();
+        }
+        false
+    };
+    if is_local_http("http://localhost")
+        || is_local_http("http://127.0.0.1")
+        || is_local_http("https://localhost")
+        || is_local_http("https://127.0.0.1")
+    {
+        return true;
+    }
+    extra_allowed.iter().any(|allowed| allowed == origin)
+}
+
+fn check_security(
+    state: &GatewayState,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<(), (StatusCode, &'static str)> {
+    if let Some(origin_val) = headers.get(header::ORIGIN) {
+        let origin_str = origin_val
+            .to_str()
+            .map_err(|_| (StatusCode::FORBIDDEN, "Invalid Origin header"))?;
+        if !is_origin_allowed(origin_str, &state.config.server.allowed_origins) {
+            tracing::warn!("rejected request from disallowed origin: {origin_str}");
+            return Err((StatusCode::FORBIDDEN, "Origin not allowed"));
+        }
+    }
+
+    let expected = state.config.server.auth_token.trim();
+    if !expected.is_empty() {
+        let bearer_ok = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(|tok| tok.trim() == expected)
+            .unwrap_or(false);
+        let query_ok = query_token.map(|t| t == expected).unwrap_or(false);
+        if !bearer_ok && !query_ok {
+            return Err((StatusCode::UNAUTHORIZED, "Missing or invalid auth token"));
+        }
+    }
+
+    Ok(())
+}
+
+pub fn build_router(state: GatewayState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::ACCEPT,
+        ]);
+
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/ws", get(ws_handler))
+        .route("/sse", get(sse_handler))
+        .route("/message", get(ws_handler).post(message_post_handler))
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn health_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+
+    let (builtin_count, dynamic_count) = state.registry.counts();
+    let sse_count = state.sse_sessions.read().await.len();
+    let ws_count = state.ws_sessions.load(Ordering::Relaxed);
+
+    Json(json!({
+        "status": "ok",
+        "name": "anima",
+        "version": env!("CARGO_PKG_VERSION"),
+        "tools_count": builtin_count + dynamic_count,
+        "builtin_tools_count": builtin_count,
+        "dynamic_tools_count": dynamic_count,
+        "active_sessions": sse_count + ws_count,
+        "sse_sessions": sse_count,
+        "ws_sessions": ws_count,
+        "uptime_secs": state.started_at.elapsed().as_secs()
+    }))
+    .into_response()
+}
+
+async fn ws_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+
+    // Chrome's WebSocketTransport sends Sec-WebSocket-Protocol: mcp-v1; negotiate it cleanly
+    // while still accepting clients without a subprotocol.
+    ws.protocols(["mcp-v1"])
+        .on_upgrade(move |socket| handle_ws_connection(socket, state))
+}
+
+struct WsSessionGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for WsSessionGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+async fn handle_ws_connection(socket: WebSocket, state: GatewayState) {
+    state.ws_sessions.fetch_add(1, Ordering::Relaxed);
+    let _guard = WsSessionGuard {
+        counter: state.ws_sessions.clone(),
+    };
+
+    let (mut ws_sender, mut ws_receiver) = socket.split();
+    let (out_tx, mut out_rx) = mpsc::channel::<Message>(128);
+    let mut reg_rx = state.registry.subscribe();
+
+    // Writer task: forwards RPC responses, tools/list_changed pushes, and Ping frames.
+    let writer_handle = tokio::spawn(async move {
+        let mut ping_interval = tokio::time::interval(Duration::from_secs(20));
+        ping_interval.tick().await;
+        loop {
+            tokio::select! {
+                maybe_msg = out_rx.recv() => {
+                    match maybe_msg {
+                        Some(msg) => {
+                            if ws_sender.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                reg_evt = reg_rx.recv() => {
+                    match reg_evt {
+                        Ok(RegistryEvent::ToolsChanged) => {
+                            let notif = tools_list_changed_notification();
+                            if ws_sender.send(Message::Text(notif.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let notif = tools_list_changed_notification();
+                            if ws_sender.send(Message::Text(notif.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = ping_interval.tick() => {
+                    if ws_sender.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    while let Some(frame_res) = ws_receiver.next().await {
+        match frame_res {
+            Ok(Message::Text(text)) => {
+                let dispatcher = state.dispatcher.clone();
+                let tx = out_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(reply) = dispatcher.handle_json(text.as_str()).await {
+                        let _ = tx.send(Message::Text(reply.into())).await;
+                    }
+                });
+            }
+            Ok(Message::Binary(bin)) => {
+                if let Ok(text) = String::from_utf8(bin.to_vec()) {
+                    let dispatcher = state.dispatcher.clone();
+                    let tx = out_tx.clone();
+                    tokio::spawn(async move {
+                        if let Some(reply) = dispatcher.handle_json(&text).await {
+                            let _ = tx.send(Message::Text(reply.into())).await;
+                        }
+                    });
+                }
+            }
+            Ok(Message::Ping(payload)) => {
+                let _ = out_tx.send(Message::Pong(payload)).await;
+            }
+            Ok(Message::Pong(_)) => {}
+            Ok(Message::Close(_)) | Err(_) => break,
+        }
+    }
+
+    drop(out_tx);
+    writer_handle.abort();
+}
+
+struct SseSessionGuard {
+    session_id: String,
+    sessions: Arc<RwLock<HashMap<String, mpsc::Sender<String>>>>,
+}
+
+impl Drop for SseSessionGuard {
+    fn drop(&mut self) {
+        let sessions = self.sessions.clone();
+        let id = self.session_id.clone();
+        tokio::spawn(async move {
+            sessions.write().await.remove(&id);
+        });
+    }
+}
+
+async fn sse_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+
+    let session_id = Uuid::new_v4().to_string();
+    let (tx, rx) = mpsc::channel::<String>(128);
+    state
+        .sse_sessions
+        .write()
+        .await
+        .insert(session_id.clone(), tx);
+
+    let reg_rx = state.registry.subscribe();
+    let endpoint_uri = match query.token.as_deref().filter(|t| !t.is_empty()) {
+        Some(tok) => format!("/message?sessionId={session_id}&token={tok}"),
+        None => format!("/message?sessionId={session_id}"),
+    };
+
+    let guard = SseSessionGuard {
+        session_id,
+        sessions: state.sse_sessions.clone(),
+    };
+
+    struct StreamState {
+        sent_endpoint: bool,
+        endpoint_uri: String,
+        rx: mpsc::Receiver<String>,
+        reg_rx: tokio::sync::broadcast::Receiver<RegistryEvent>,
+        _guard: SseSessionGuard,
+    }
+
+    let initial = StreamState {
+        sent_endpoint: false,
+        endpoint_uri,
+        rx,
+        reg_rx,
+        _guard: guard,
+    };
+
+    let stream = futures::stream::unfold(initial, |mut st| async move {
+        if !st.sent_endpoint {
+            st.sent_endpoint = true;
+            let evt = Event::default().event("endpoint").data(st.endpoint_uri.clone());
+            return Some((Ok::<Event, Infallible>(evt), st));
+        }
+
+        loop {
+            tokio::select! {
+                biased;
+                maybe_msg = st.rx.recv() => {
+                    match maybe_msg {
+                        Some(payload) => {
+                            let evt = Event::default().event("message").data(payload);
+                            return Some((Ok::<Event, Infallible>(evt), st));
+                        }
+                        None => return None,
+                    }
+                }
+                reg_evt = st.reg_rx.recv() => {
+                    match reg_evt {
+                        Ok(RegistryEvent::ToolsChanged) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let evt = Event::default().event("message").data(tools_list_changed_notification());
+                            return Some((Ok::<Event, Infallible>(evt), st));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    }
+                }
+            }
+        }
+    });
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keepalive"))
+        .into_response()
+}
+
+async fn message_post_handler(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    body: String,
+) -> Response {
+    if let Err((code, msg)) = check_security(&state, &headers, query.token.as_deref()) {
+        return (code, msg).into_response();
+    }
+
+    let Some(session_id) = query.session_id.filter(|s| !s.is_empty()) else {
+        return (StatusCode::BAD_REQUEST, "Missing sessionId query parameter").into_response();
+    };
+
+    let sender = {
+        let sessions = state.sse_sessions.read().await;
+        sessions.get(&session_id).cloned()
+    };
+
+    let Some(tx) = sender else {
+        return (StatusCode::NOT_FOUND, "Unknown or expired SSE sessionId").into_response();
+    };
+
+    let dispatcher = state.dispatcher.clone();
+    tokio::spawn(async move {
+        if let Some(reply) = dispatcher.handle_json(&body).await {
+            let _ = tx.send(reply).await;
+        }
+    });
+
+    (StatusCode::ACCEPTED, "Accepted").into_response()
+}
