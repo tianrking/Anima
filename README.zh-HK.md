@@ -44,7 +44,7 @@
 | **熱重載與自生成** | 需重啟代理或手動重整 | 自動勾選新發現的工具 | **`notify` 150ms 防抖 + Tool Forge（`python3`/`bash`/`sh`）+ 推送 `list_changed` 無感自動啟用** |
 | **對話內授權擴展能力** | 不支援 | 不支援 | **兩階段 `propose_capability`**：AI 於對話中提議 `add_root` / `mount_upstream` / `unmount_upstream` / `forge_tool`，使用者點擊側邊欄 **Authorize & Activate** 即刻生效免重啟 |
 | **外部 MCP 與意圖路由** | 依賴外部代理聚合 | 依賴外部代理聚合 | **Rust 守護行程內建 Stdio 多路複用器（`[[upstreams]]`）+ BM25 Top-K 路由器（`POST /api/route-tools`）** |
-| **執行體驗與風控審計** | 單次解析與插入 | 支援大輸出轉附件與多輪單塊 | **14 站點完全解耦註冊架構（Gemini 與 AI Studio 為主戰場）**、**Shadow-DOM 輸入框內嵌 Chip**、**超長結果自動轉 `.txt` 附件上傳**、多呼叫並行合併 `<anima_result>`、提示詞回顯過濾、SPA 防重播、草稿保護、**UI 高危閘門 + JSONL 審計日誌** |
+| **執行體驗與風控審計** | 單次解析與插入 | 支援大輸出轉附件與多輪單塊 | **14 站點完全解耦註冊架構（Gemini 與 AI Studio 為主戰場）**、**Shadow-DOM 輸入框內嵌 Chip**、**超長結果自動轉 `.txt` 附件上傳**、多呼叫並行合併 `<anima_result>`、提示詞回顯過濾、SPA 防重播、草稿保護、**三段式審批閘門（Manual／可取消 Countdown／Instant）+ JSONL 審計日誌** |
 
 ---
 
@@ -251,7 +251,10 @@ anima service install --root C:\Users\you\Projects\my-repo
 2. 開啟 **Google Gemini**（`gemini.google.com`）或 **Google AI Studio**（`aistudio.google.com`，同時支援對話模式與 `/apps` Build 模式），亦支援其餘 12 個獨立解耦站點（**ChatGPT**、**Claude**、**DeepSeek**、**Grok**、**Kimi**、**Qwen**、**Perplexity**、**Mistral**、**OpenRouter**、**T3 Chat**、**GitHub Copilot**、**Z.ai**）。點擊輸入框內的 **⚡ MCP** 快捷徽章或右下角 **Anima** 懸浮鈕，點擊 **Insert Tools**（預設連線 `ws://127.0.0.1:3006/ws`）。
    - Gemini 與 AI Studio 適配層內建跨語系 Material 圖示識別、思考區塊（Thinking / Thought）過濾、`/apps` 右側 Monaco 編輯器防誤寫保護，以及首輪 URL 遷移（`/app` &rarr; `/app/<id>`、`/prompts/new_chat` &rarr; `/prompts/<id>`）對話狀態無縫延續。
    - 超長輸出（預設 `>= 12,000` 字元）會透過 `DataTransfer` / 拖放區自動轉為 `.txt` 檔案附件上傳，並只在輸入框寫入精簡的 `<anima_result_attachment>` 指標標籤。
-   - 高危指令（`exec_command`、`delete_file`、`forge_tool`、`unforge_tool`）預設在 **Activity** 分頁暫停等待 **Approve & Run / Deny** 人工審批。
+   - **Approval mode**（Settings 內）決定偵測到的呼叫如何進入執行：**Manual**（預設，每個呼叫都要按 **Approve & Run**）、**Countdown**（倒數後自動執行，期間可取消）或 **Instant**（立即執行，沒有反悔餘地）。
+   - **Countdown** 模式是一道風險階梯，而非一刀切的延遲：唯讀工具（`read_file`、`list_dir`、`search_code`、`find_files`、`list_forged_tools`）直接執行；寫入類工具等候 `countdownMs`（預設 `3000`）；高危工具等候 `highRiskCountdownMs`（預設 `10000`）。同一批次一律以最慢成員為準，並且仍然只執行一次、只產生一個 `<anima_result>`。
+   - 倒數橫幅會浮在頁面上並提供 **Cancel** / **Run now**，無論抽屜是否開啟都看得見，inline chip 亦帶有即時 `⏱` 徽章。**分頁切到背景時倒數會暫停**，確保反悔視窗不會在無人注視時被耗盡；切換對話亦會直接取消。取消會回報給模型，因此模型不會默默重試。
+   - 高危指令（`exec_command`、`delete_file`、`forge_tool`、`unforge_tool`）預設仍然在 **Activity** 分頁暫停等待 **Approve & Run / Deny** 人工審批——高危閘門在任何方向上都凌駕於 approval mode 之上，所以切換到 Countdown 或 Instant 都無法悄悄削弱它。
    - 動態鍛造工具支援在 **Tools** 分頁直接展開腳本原始碼並一鍵 **Unforge Tool**。
 
 ---

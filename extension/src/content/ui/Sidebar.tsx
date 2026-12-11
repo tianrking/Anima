@@ -6,6 +6,16 @@ import {
   prepareResultDelivery,
   shouldAutoSendAfterInsert,
 } from '../../shared/batchExecutor.ts';
+import {
+  advanceCountdown,
+  approvalPolicyFromSettings,
+  clampCountdownMs,
+  describeCountdownBatch,
+  highRiskNames,
+  MAX_COUNTDOWN_MS,
+  MIN_COUNTDOWN_MS,
+  resolveApprovalPlan,
+} from '../../shared/approvalPlan.ts';
 import { formatToolResultBlock, parseAnimaCalls } from '../../shared/callParser.ts';
 import { buildAnimaInstructions } from '../../shared/promptBuilder.ts';
 import { resolveToolEnablement } from '../../shared/toolEnablement.ts';
@@ -13,6 +23,7 @@ import {
   DEFAULT_BRIDGE_SETTINGS,
   HIGH_RISK_TOOLS,
   type AnimaTool,
+  type ApprovalMode,
   type AuditEntry,
   type BridgeSettings,
   type CallExecutionRecord,
@@ -32,6 +43,37 @@ const KNOWN_STORAGE_KEY = 'anima.bridge.knownTools';
 
 type ActiveTab = 'tools' | 'activity' | 'settings';
 type SeenCalls = Map<string, 'history' | 'detected'>;
+
+/** Clock resolution of the auto-run countdown. Also the banner's repaint rate. */
+const COUNTDOWN_TICK_MS = 200;
+
+/** Authoritative countdown state. Lives in a ref so ticks never re-run effects. */
+interface CountdownRunState {
+  calls: ParsedToolCall[];
+  remainingMs: number;
+  totalMs: number;
+  conversationKey: string;
+}
+
+/** Render mirror of {@link CountdownRunState}. */
+interface CountdownView {
+  label: string;
+  remainingMs: number;
+  totalMs: number;
+  riskyNames: string[];
+  paused: boolean;
+}
+
+const DENY_REASON = {
+  recordText: 'Denied by user in Anima Bridge',
+  blockText: 'Tool execution denied by user approval gate.',
+};
+
+const CANCEL_REASON = {
+  recordText: 'Cancelled during the auto-run countdown',
+  blockText:
+    'Tool execution cancelled by the user during the auto-run countdown. Do not retry without explicit user instruction.',
+};
 
 function sendRuntime(req: RuntimeRequest): Promise<any> {
   return chrome.runtime.sendMessage(req);
@@ -68,7 +110,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   const [showAudit, setShowAudit] = useState(false);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null);
+  const [countdown, setCountdown] = useState<CountdownView | null>(null);
 
+  const countdownRef = useRef<CountdownRunState | null>(null);
   const processedSignaturesRef = useRef<SeenCalls>(new Map());
   const processedRepliesRef = useRef(new WeakMap<Element, SeenCalls>());
   const knownToolsRef = useRef<Set<string> | null>(null);
@@ -290,6 +334,156 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
     [adapter, insertAndMaybeSend, isActive],
   );
 
+  /**
+   * Rejects a batch and tells the model once, so a denied or cancelled call is
+   * never silently dropped (which would make the model retry it verbatim).
+   */
+  const rejectCalls = useCallback(
+    (calls: ParsedToolCall[], reason: { recordText: string; blockText: string }) => {
+      if (calls.length === 0) return;
+      const ids = new Set(calls.map(c => c.id));
+      setPendingCalls(prev => prev.filter(c => !ids.has(c.id)));
+      setRecords(prev =>
+        prev.map(r =>
+          ids.has(r.id)
+            ? { ...r, status: 'denied' as const, resultText: reason.recordText, isError: true }
+            : r,
+        ),
+      );
+      const block = calls
+        .map(call => formatToolResultBlock(call.id, call.name, reason.blockText, true))
+        .join('\n\n');
+      void insertAndMaybeSend(block, calls[0]?.name);
+    },
+    [insertAndMaybeSend],
+  );
+
+  /** Drops the countdown without notifying the model (conversation left / context gone). */
+  const clearCountdown = useCallback(() => {
+    countdownRef.current = null;
+    inlineChipRef.current?.setCountdown(null);
+    setCountdown(null);
+  }, []);
+
+  const takeCountdown = useCallback((): ParsedToolCall[] => {
+    const state = countdownRef.current;
+    clearCountdown();
+    return state?.calls ?? [];
+  }, [clearCountdown]);
+
+  const cancelCountdown = useCallback(() => {
+    rejectCalls(takeCountdown(), CANCEL_REASON);
+  }, [rejectCalls, takeCountdown]);
+
+  const runCountdownNow = useCallback(() => {
+    const calls = takeCountdown();
+    if (calls.length > 0) void runBatchAndInsert(calls);
+  }, [runBatchAndInsert, takeCountdown]);
+
+  const publishCountdown = useCallback((state: CountdownRunState) => {
+    inlineChipRef.current?.setCountdown(Math.max(0, state.remainingMs / 1000));
+    setCountdown({
+      label: describeCountdownBatch(state.calls),
+      remainingMs: state.remainingMs,
+      totalMs: state.totalMs,
+      riskyNames: highRiskNames(state.calls),
+      paused: document.hidden,
+    });
+  }, []);
+
+  /**
+   * Opens (or extends) the undo window. Calls detected while one is already
+   * running join that batch, so a single assistant turn still executes once and
+   * produces a single `<anima_result>`.
+   */
+  const startCountdown = useCallback(
+    (calls: ParsedToolCall[], delayMs: number) => {
+      const existing = countdownRef.current;
+      const next: CountdownRunState = {
+        calls: existing ? [...existing.calls, ...calls] : calls,
+        remainingMs: Math.max(existing?.remainingMs ?? 0, delayMs),
+        totalMs: Math.max(existing?.totalMs ?? 0, delayMs),
+        conversationKey: existing?.conversationKey ?? getConversationKey(),
+      };
+      countdownRef.current = next;
+      setRecords(prev => [
+        ...calls.map(call => ({
+          id: call.id,
+          name: call.name,
+          arguments: call.arguments,
+          status: 'counting_down' as const,
+          timestamp: Date.now(),
+        })),
+        ...prev.filter(r => !calls.some(c => c.id === r.id)),
+      ]);
+      publishCountdown(next);
+    },
+    [publishCountdown],
+  );
+
+  const countdownActive = countdown !== null;
+
+  useEffect(() => {
+    if (!countdownActive) return;
+    let lastTick = Date.now();
+
+    // Chrome throttles background intervals to roughly once a minute, so the
+    // first tick after returning to the tab would otherwise bill the whole
+    // hidden stretch against the clock and drain it instantly. Restart the
+    // measurement at the moment the tab becomes visible again.
+    const onVisibility = () => {
+      lastTick = Date.now();
+      if (!document.hidden) {
+        setCountdown(v => (v?.paused ? { ...v, paused: false } : v));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const id = setInterval(() => {
+      const now = Date.now();
+      const elapsed = now - lastTick;
+      lastTick = now;
+
+      const state = countdownRef.current;
+      if (!state) return;
+
+      if (!isActive()) {
+        clearCountdown();
+        return;
+      }
+
+      const step = advanceCountdown(state.remainingMs, elapsed, document.hidden);
+      if (step.action === 'hold') {
+        setCountdown(v => (v && !v.paused ? { ...v, paused: true } : v));
+        return;
+      }
+
+      // Leaving the conversation mid-countdown must not fire into the new one.
+      if (!adapter.isSameConversation(state.conversationKey, getConversationKey())) {
+        clearCountdown();
+        return;
+      }
+
+      state.remainingMs = step.remainingMs;
+      if (step.action === 'tick') {
+        publishCountdown(state);
+        return;
+      }
+
+      const batch = state.calls;
+      clearCountdown();
+      void runBatchAndInsert(batch);
+    }, COUNTDOWN_TICK_MS);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(id);
+    };
+  }, [adapter, clearCountdown, countdownActive, isActive, publishCountdown, runBatchAndInsert]);
+
+  // Never leave a timer or a chip badge behind when the mount goes away.
+  useEffect(() => clearCountdown, [clearCountdown]);
+
   const scanDomCalls = useCallback(
     (forceIncludeExisting = false) => {
       if (!isActive() || !settingsLoadedRef.current) return;
@@ -300,6 +494,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         if (!isFirstTurnMigration) {
           processedSignaturesRef.current.clear();
           processedRepliesRef.current = new WeakMap();
+          clearCountdown();
           setPendingCalls([]);
           setRecords([]);
           seedExistingHistoryCalls();
@@ -336,22 +531,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
       if (newlyDetected.length === 0) return;
 
-      const autoBatch: ParsedToolCall[] = [];
-      const needApproval: ParsedToolCall[] = [];
+      const plan = resolveApprovalPlan(
+        newlyDetected,
+        approvalPolicyFromSettings(settingsRef.current),
+      );
 
-      for (const call of newlyDetected) {
-        const isHighRisk = HIGH_RISK_TOOLS.has(call.name) && settingsRef.current.confirmHighRisk;
-        if (settingsRef.current.autoExecute && !isHighRisk) {
-          autoBatch.push(call);
-        } else {
-          needApproval.push(call);
-        }
-      }
-
-      if (needApproval.length > 0) {
-        setPendingCalls(prev => [...prev, ...needApproval]);
+      if (plan.manual.length > 0) {
+        setPendingCalls(prev => [...prev, ...plan.manual]);
         setRecords(prev => [
-          ...needApproval.map(call => ({
+          ...plan.manual.map(call => ({
             id: call.id,
             name: call.name,
             arguments: call.arguments,
@@ -362,11 +550,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         ]);
       }
 
-      if (autoBatch.length > 0) {
-        void runBatchAndInsert(autoBatch);
+      if (plan.countdown) {
+        startCountdown(plan.countdown.calls, plan.countdown.delayMs);
+      }
+
+      if (plan.instant.length > 0) {
+        void runBatchAndInsert(plan.instant);
       }
     },
-    [adapter, getAssistantBlocks, isActive, runBatchAndInsert, seedExistingHistoryCalls],
+    [
+      adapter,
+      clearCountdown,
+      getAssistantBlocks,
+      isActive,
+      runBatchAndInsert,
+      seedExistingHistoryCalls,
+      startCountdown,
+    ],
   );
 
   const syncInlineChip = useCallback(() => {
@@ -561,21 +761,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   };
 
   const handleDenyCall = (call: ParsedToolCall) => {
-    setPendingCalls(prev => prev.filter(c => c.id !== call.id));
-    setRecords(prev =>
-      prev.map(r =>
-        r.id === call.id
-          ? { ...r, status: 'denied', resultText: 'Denied by user in Anima Bridge', isError: true }
-          : r,
-      ),
-    );
-    const block = formatToolResultBlock(
-      call.id,
-      call.name,
-      'Tool execution denied by user approval gate.',
-      true,
-    );
-    void insertAndMaybeSend(block, call.name);
+    rejectCalls([call], DENY_REASON);
   };
 
   const filteredTools = useMemo(() => {
@@ -717,6 +903,54 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
   const totalPendingBadge = snapshot.pendingGrants.length + pendingCalls.length;
 
+  /**
+   * The cancel affordance has to be reachable without opening the drawer,
+   * otherwise the countdown is invisible most of the time and degrades into
+   * plain instant execution.
+   */
+  const renderCountdownBar = (inline: boolean) => {
+    if (!countdown) return null;
+    const seconds = Math.max(0, countdown.remainingMs / 1000);
+    const percent =
+      countdown.totalMs > 0
+        ? Math.max(0, Math.min(100, (countdown.remainingMs / countdown.totalMs) * 100))
+        : 0;
+    const risky = countdown.riskyNames.length > 0;
+    return (
+      <div
+        className={`anima-countdown${inline ? ' inline' : ''}${risky ? ' high-risk' : ''}`}
+        role="alert"
+        aria-live="assertive"
+      >
+        <div className="anima-countdown-row">
+          <span className="anima-countdown-clock">{seconds.toFixed(1)}s</span>
+          <span className="anima-countdown-label" title={countdown.label}>
+            Auto-running {countdown.label}
+          </span>
+          <button className="anima-btn danger" onClick={cancelCountdown}>
+            Cancel
+          </button>
+          <button className="anima-btn primary" onClick={runCountdownNow}>
+            Run now
+          </button>
+        </div>
+        <div className="anima-countdown-track">
+          <div className="anima-countdown-fill" style={{ width: `${percent}%` }} />
+        </div>
+        {risky && (
+          <div className="anima-countdown-detail">
+            high-risk: {countdown.riskyNames.join(', ')}
+          </div>
+        )}
+        {countdown.paused && (
+          <div className="anima-countdown-paused">
+            Paused while this tab is in the background.
+          </div>
+        )}
+      </div>
+    );
+  };
+
   if (!open) {
     return (
       <>
@@ -730,6 +964,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             <span className="anima-badge forged">{totalPendingBadge} Auth</span>
           )}
         </button>
+        {renderCountdownBar(false)}
         {toast && (
           <div className="anima-toast anima-toast-floating" role="status">{toast}</div>
         )}
@@ -776,6 +1011,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
       </div>
 
       <div className="anima-body">
+        {renderCountdownBar(true)}
         {toast && <div className="anima-toast" role="status">{toast}</div>}
         {snapshot.error && (
           <div className="anima-card" style={{ borderColor: 'rgba(244, 63, 94, 0.45)', color: '#fda4af' }}>
@@ -943,14 +1179,87 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               />
             </label>
 
-            <label className="anima-toggle">
-              <span>Auto-execute safe tool calls (batched)</span>
-              <input
-                type="checkbox"
-                checked={settings.autoExecute}
-                onChange={e => setSettings(s => ({ ...s, autoExecute: e.target.checked }))}
-              />
+            <label style={{ fontSize: 12 }}>
+              Approval mode
+              <select
+                className="anima-input"
+                style={{ marginTop: 4 }}
+                value={settings.approvalMode}
+                onChange={e => {
+                  const approvalMode = e.target.value as ApprovalMode;
+                  setSettings(s => ({
+                    ...s,
+                    approvalMode,
+                    autoExecute: approvalMode === 'instant',
+                  }));
+                }}
+              >
+                <option value="manual">Manual — click Approve &amp; Run for every call</option>
+                <option value="countdown">Countdown — auto-run unless cancelled</option>
+                <option value="instant">Instant — run immediately, no undo</option>
+              </select>
             </label>
+
+            {settings.approvalMode === 'countdown' && (
+              <>
+                <label style={{ fontSize: 12 }}>
+                  Countdown before auto-run (ms)
+                  <input
+                    className="anima-input"
+                    type="number"
+                    min={MIN_COUNTDOWN_MS}
+                    max={MAX_COUNTDOWN_MS}
+                    step={500}
+                    style={{ marginTop: 4 }}
+                    value={settings.countdownMs}
+                    onChange={e =>
+                      setSettings(s => ({
+                        ...s,
+                        countdownMs: clampCountdownMs(
+                          e.target.value,
+                          DEFAULT_BRIDGE_SETTINGS.countdownMs,
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+
+                {!settings.confirmHighRisk && (
+                  <label style={{ fontSize: 12 }}>
+                    Countdown for exec / delete / forge (ms)
+                    <input
+                      className="anima-input"
+                      type="number"
+                      min={MIN_COUNTDOWN_MS}
+                      max={MAX_COUNTDOWN_MS}
+                      step={1000}
+                      style={{ marginTop: 4 }}
+                      value={settings.highRiskCountdownMs}
+                      onChange={e =>
+                        setSettings(s => ({
+                          ...s,
+                          highRiskCountdownMs: clampCountdownMs(
+                            e.target.value,
+                            DEFAULT_BRIDGE_SETTINGS.highRiskCountdownMs,
+                          ),
+                        }))
+                      }
+                    />
+                  </label>
+                )}
+
+                <label className="anima-toggle">
+                  <span>Skip countdown for read-only tools</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.readOnlyInstant}
+                    onChange={e =>
+                      setSettings(s => ({ ...s, readOnlyInstant: e.target.checked }))
+                    }
+                  />
+                </label>
+              </>
+            )}
 
             <label className="anima-toggle">
               <span>Require approval for exec / delete / forge</span>

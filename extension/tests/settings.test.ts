@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { migrateBridgeSettings } from '../src/shared/settings.ts';
+import { DEFAULT_BRIDGE_SETTINGS } from '../src/shared/types.ts';
+
+test('a fresh install lands on manual approval', () => {
+  const settings = migrateBridgeSettings(undefined);
+  assert.equal(settings.approvalMode, 'manual');
+  assert.equal(settings.autoExecute, false);
+  assert.equal(settings.countdownMs, 3000);
+  assert.equal(settings.highRiskCountdownMs, 10000);
+  assert.equal(settings.readOnlyInstant, true);
+});
+
+test('legacy settings without approvalMode keep their behaviour after upgrade', () => {
+  const guarded = migrateBridgeSettings({ autoExecute: true, confirmHighRisk: true });
+  assert.equal(guarded.approvalMode, 'instant');
+  assert.equal(guarded.confirmHighRisk, true);
+
+  const open = migrateBridgeSettings({ autoExecute: true, confirmHighRisk: false });
+  assert.equal(open.approvalMode, 'instant');
+  assert.equal(open.confirmHighRisk, false);
+
+  const manual = migrateBridgeSettings({ autoExecute: false });
+  assert.equal(manual.approvalMode, 'manual');
+});
+
+test('an explicit approvalMode always wins over the legacy mirror', () => {
+  const settings = migrateBridgeSettings({ approvalMode: 'countdown', autoExecute: true });
+  assert.equal(settings.approvalMode, 'countdown');
+  // Mirror written for older builds: countdown degrades to manual, never to
+  // unconfirmed execution.
+  assert.equal(settings.autoExecute, false);
+});
+
+test('unrelated stored preferences survive the migration', () => {
+  const settings = migrateBridgeSettings({
+    serverUrl: 'ws://127.0.0.1:4000/ws',
+    transport: 'sse',
+    authToken: 'secret',
+    bm25TopK: 7,
+    showInlineChip: false,
+  });
+  assert.equal(settings.serverUrl, 'ws://127.0.0.1:4000/ws');
+  assert.equal(settings.transport, 'sse');
+  assert.equal(settings.authToken, 'secret');
+  assert.equal(settings.bm25TopK, 7);
+  assert.equal(settings.showInlineChip, false);
+  assert.equal(settings.autoInsert, DEFAULT_BRIDGE_SETTINGS.autoInsert);
+});
+
+test('corrupt or out-of-range values fall back instead of breaking the countdown', () => {
+  const settings = migrateBridgeSettings({
+    approvalMode: 'nonsense',
+    countdownMs: -5,
+    highRiskCountdownMs: 10 ** 9,
+    readOnlyInstant: 'yes',
+  });
+  assert.equal(settings.approvalMode, 'manual');
+  assert.equal(settings.countdownMs, 1000);
+  assert.equal(settings.highRiskCountdownMs, 60000);
+  assert.equal(settings.readOnlyInstant, true);
+});
+
+test('migration is idempotent', () => {
+  const once = migrateBridgeSettings({ approvalMode: 'countdown', countdownMs: 4500 });
+  const twice = migrateBridgeSettings(once);
+  assert.deepEqual(twice, once);
+});

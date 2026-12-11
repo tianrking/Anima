@@ -1,5 +1,6 @@
 import { AnimaSseClient } from '../mcp/sseClient.ts';
 import { AnimaWsClient, appendAuthTokenToUrl, type McpTransportClient } from '../mcp/wsClient.ts';
+import { migrateBridgeSettings } from '../shared/settings.ts';
 import { resolveToolEnablement } from '../shared/toolEnablement.ts';
 import {
   DEFAULT_BRIDGE_SETTINGS,
@@ -63,7 +64,7 @@ async function loadSettings(): Promise<BridgeSettings> {
   try {
     const stored = await chrome.storage.local.get(SETTINGS_KEY);
     if (stored[SETTINGS_KEY] && typeof stored[SETTINGS_KEY] === 'object') {
-      settings = { ...DEFAULT_BRIDGE_SETTINGS, ...(stored[SETTINGS_KEY] as Partial<BridgeSettings>) };
+      settings = migrateBridgeSettings(stored[SETTINGS_KEY]);
     }
   } catch {
     // Fallback to defaults
@@ -72,7 +73,7 @@ async function loadSettings(): Promise<BridgeSettings> {
 }
 
 async function saveSettings(patch: Partial<BridgeSettings>): Promise<BridgeSettings> {
-  settings = { ...settings, ...patch };
+  settings = migrateBridgeSettings({ ...settings, ...patch });
   await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
   return settings;
 }

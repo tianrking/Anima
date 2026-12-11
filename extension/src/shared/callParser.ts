@@ -9,10 +9,9 @@ function extractAttr(attrs: string, key: string): string | undefined {
   return m ? (m[1] ?? m[2]) : undefined;
 }
 
-function isTemplatePlaceholder(name: string, args: Record<string, unknown>): boolean {
-  if (name === 'tool_name') return true;
-  const keys = Object.keys(args);
-  return name === 'tool_name' && keys.length === 1 && keys[0] === 'param';
+/** `tool_name` is the literal placeholder used by the instruction template. */
+function isTemplatePlaceholder(name: string): boolean {
+  return name === 'tool_name';
 }
 
 /**
@@ -52,7 +51,7 @@ export function parseAnimaCalls(text: string): ParsedToolCall[] {
       .trim();
 
     if (!cleanedJson) {
-      if (isTemplatePlaceholder(name, {})) continue;
+      if (isTemplatePlaceholder(name)) continue;
       calls.push({ id, name, arguments: {}, rawBlock });
       continue;
     }
@@ -69,7 +68,7 @@ export function parseAnimaCalls(text: string): ParsedToolCall[] {
         });
       } else {
         const obj = parsed as Record<string, unknown>;
-        if (isTemplatePlaceholder(name, obj)) continue;
+        if (isTemplatePlaceholder(name)) continue;
         calls.push({
           id,
           name,

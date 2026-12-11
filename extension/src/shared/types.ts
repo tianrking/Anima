@@ -24,14 +24,31 @@ export interface ToolCounts {
   upstream: number;
 }
 
+/**
+ * How detected `<anima_call>` blocks reach execution:
+ * - `manual`    every call waits for an explicit click
+ * - `countdown` calls auto-run after a cancellable delay (the undo window)
+ * - `instant`   calls run the moment they are detected, with no undo
+ */
+export type ApprovalMode = 'manual' | 'countdown' | 'instant';
+
 export interface BridgeSettings {
   transport: TransportType;
   serverUrl: string;
   authToken: string;
+  /**
+   * Legacy mirror of `approvalMode` kept so settings written by this build stay
+   * readable by older builds (and vice versa). `approvalMode` is the source of
+   * truth; see `migrateBridgeSettings`.
+   */
   autoExecute: boolean;
   autoInsert: boolean;
   autoSend: boolean;
   confirmHighRisk: boolean;
+  approvalMode: ApprovalMode;
+  countdownMs: number;
+  highRiskCountdownMs: number;
+  readOnlyInstant: boolean;
   bm25Routing: boolean;
   bm25TopK: number;
   autoAttachLargeResults: boolean;
@@ -47,6 +64,10 @@ export const DEFAULT_BRIDGE_SETTINGS: BridgeSettings = {
   autoInsert: true,
   autoSend: false,
   confirmHighRisk: true,
+  approvalMode: 'manual',
+  countdownMs: 3000,
+  highRiskCountdownMs: 10000,
+  readOnlyInstant: true,
   bm25Routing: false,
   bm25TopK: 15,
   autoAttachLargeResults: true,
@@ -126,7 +147,7 @@ export interface CallExecutionRecord {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
-  status: 'awaiting_approval' | 'running' | 'success' | 'error' | 'denied';
+  status: 'awaiting_approval' | 'counting_down' | 'running' | 'success' | 'error' | 'denied';
   resultText?: string;
   isError?: boolean;
   durationMs?: number;

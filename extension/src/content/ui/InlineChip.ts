@@ -25,7 +25,9 @@ export class InlineChipController {
   private dotEl: HTMLSpanElement | null = null;
   private labelEl: HTMLSpanElement | null = null;
   private authBadgeEl: HTMLSpanElement | null = null;
+  private countdownEl: HTMLSpanElement | null = null;
   private latestState: InlineChipRenderState | null = null;
+  private countdownSeconds: number | null = null;
 
   private ensureDom(): void {
     if (this.host && this.root) return;
@@ -89,6 +91,20 @@ export class InlineChipController {
           font-size: 10px;
           font-weight: 700;
         }
+        .countdown {
+          background: rgba(251, 191, 36, 0.22);
+          color: #fde68a;
+          border: 1px solid rgba(251, 191, 36, 0.6);
+          padding: 2px 6px;
+          border-radius: 999px;
+          font-size: 10px;
+          font-weight: 700;
+          font-variant-numeric: tabular-nums;
+          cursor: pointer;
+        }
+        .countdown:hover {
+          background: rgba(251, 191, 36, 0.38);
+        }
       </style>
       <div class="chip-wrap">
         <button type="button" class="insert-btn" title="Insert Anima MCP Tools into Composer">
@@ -98,6 +114,7 @@ export class InlineChipController {
         <button type="button" class="drawer-btn" title="Open Anima Bridge Sidebar">
           <span>⚙</span>
           <span class="auth" style="display:none"></span>
+          <span class="countdown" style="display:none"></span>
         </button>
       </div>
     `;
@@ -123,6 +140,29 @@ export class InlineChipController {
     this.dotEl = shadow.querySelector('.dot');
     this.labelEl = shadow.querySelector('.label');
     this.authBadgeEl = shadow.querySelector('.auth');
+    this.countdownEl = shadow.querySelector('.countdown');
+    this.renderCountdown();
+  }
+
+  private renderCountdown(): void {
+    if (!this.countdownEl) return;
+    if (this.countdownSeconds === null) {
+      this.countdownEl.style.display = 'none';
+      this.countdownEl.textContent = '';
+      return;
+    }
+    this.countdownEl.style.display = 'inline-block';
+    this.countdownEl.textContent = `⏱ ${this.countdownSeconds.toFixed(1)}s`;
+  }
+
+  /**
+   * Imperative fast path for the auto-run countdown. Called on every tick, so
+   * it deliberately bypasses `sync()` to keep the ticker off React's render
+   * path (and out of the MutationObserver effect's dependency list).
+   */
+  setCountdown(seconds: number | null): void {
+    this.countdownSeconds = seconds;
+    this.renderCountdown();
   }
 
   sync(state: InlineChipRenderState): void {
@@ -153,6 +193,8 @@ export class InlineChipController {
         this.authBadgeEl.style.display = 'none';
       }
     }
+    // A remount (SPA rerender) must not drop an in-flight countdown badge.
+    this.renderCountdown();
     if (this.insertBtn && this.drawerBtn) {
       this.insertBtn.disabled = false;
       this.drawerBtn.disabled = false;

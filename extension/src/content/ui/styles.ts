@@ -272,6 +272,98 @@ export const ANIMA_SHADOW_CSS = `
   background: #211938;
 }
 
+.anima-countdown {
+  position: fixed;
+  right: 18px;
+  bottom: 68px;
+  z-index: 2147483646;
+  width: min(340px, calc(100vw - 36px));
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #221a0b;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.5);
+  font-size: 12px;
+  color: #fde68a;
+}
+
+/* Inside the open drawer the banner flows with the body so the fixed drawer
+   panel can never occlude it. */
+.anima-countdown.inline {
+  position: static;
+  width: auto;
+  margin-bottom: 10px;
+  box-shadow: none;
+}
+
+.anima-countdown.high-risk {
+  background: #2a1118;
+  border-color: rgba(244, 63, 94, 0.6);
+  color: #fecdd3;
+}
+
+.anima-countdown-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.anima-countdown-clock {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 15px;
+  color: #fbbf24;
+  min-width: 44px;
+}
+
+.anima-countdown.high-risk .anima-countdown-clock {
+  color: #fb7185;
+}
+
+.anima-countdown-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.anima-countdown-track {
+  margin-top: 8px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+
+.anima-countdown-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #fbbf24;
+  transition: width 200ms linear;
+}
+
+.anima-countdown.high-risk .anima-countdown-fill {
+  background: #fb7185;
+}
+
+.anima-countdown-detail {
+  margin-top: 6px;
+  font-size: 11px;
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.anima-countdown-paused {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
 .anima-footer {
   padding: 10px 12px;
   background: #0f172a;

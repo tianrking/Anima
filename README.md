@@ -44,7 +44,7 @@
 | **Hot-Reload & Self-Forging** | Restart / manual refresh | Auto-enables newly seen tools | **`notify` 150ms debounce + Tool Forge (`python3`/`bash`/`sh`) + live `list_changed` auto-enable** |
 | **Chat-Driven Capability Expansion** | Not supported | Not supported | **Two-phase `propose_capability`**: AI proposes `add_root`, `mount_upstream`, `unmount_upstream`, or `forge_tool`; user clicks **Authorize & Activate** in sidebar to unlock live without restarting |
 | **Upstream MCP & Intent Routing** | External proxy aggregation | External proxy aggregation | **Built-in Rust Stdio Multiplexer (`[[upstreams]]`) + BM25 Top-K Router (`POST /api/route-tools`)** |
-| **Execution UX & Safety** | Per-call parsing & insert | Large attachment upload + multi-turn UX | **14 decoupled site adapters (Gemini & AI Studio primary)**, **Shadow-DOM Inline Chip**, **auto `.txt` attachment for oversized outputs**, concurrent batch calls -> single `<anima_result>`, echo scrubbing, SPA anti-replay, draft-guard auto-send, **UI Risk Gate + JSONL Audit Log** |
+| **Execution UX & Safety** | Per-call parsing & insert | Large attachment upload + multi-turn UX | **14 decoupled site adapters (Gemini & AI Studio primary)**, **Shadow-DOM Inline Chip**, **auto `.txt` attachment for oversized outputs**, concurrent batch calls -> single `<anima_result>`, echo scrubbing, SPA anti-replay, draft-guard auto-send, **3-mode Approval Gate (Manual / cancellable Countdown / Instant) + JSONL Audit Log** |
 
 ---
 
@@ -253,7 +253,10 @@ anima service install --root C:\Users\you\Projects\my-repo
    - When upgrading from an older build, refresh chat tabs that were already open once. Subsequent extension reloads can restore the bridge on supported chat tabs without refreshing the conversation. If a browser does not notify the extension on reload, click **Reconnect** in the Anima toolbar popup.
    - Auto-send sends results from an empty composer and leaves existing drafts for review.
    - Oversized tool outputs (`>= 12,000` chars by default) automatically attach as `.txt` files via `DataTransfer` / drop-zone injection with a concise `<anima_result_attachment>` pointer in the chat box.
-   - High-risk calls (`exec_command`, `delete_file`, `forge_tool`, `unforge_tool`) pause for 1-click **Approve & Run / Deny** in the **Activity** tab by default.
+   - **Approval mode** (Settings) picks how detected calls reach execution: **Manual** (default, click **Approve & Run** for every call), **Countdown** (auto-run after a cancellable delay), or **Instant** (run immediately, no undo).
+   - **Countdown** mode is a graduated risk ladder, not a flat delay: read-only tools (`read_file`, `list_dir`, `search_code`, `find_files`, `list_forged_tools`) run straight away, mutating tools wait `countdownMs` (default `3000`), and high-risk tools wait `highRiskCountdownMs` (default `10000`). A batch always waits for its slowest member and still executes once into a single `<anima_result>`.
+   - The countdown banner floats over the page with **Cancel** / **Run now** whether or not the drawer is open, and the inline chip carries a live `⏱` badge. It **pauses while the tab is in the background**, so the undo window is never spent where nobody can see it, and it is dropped on conversation switch. Cancelling tells the model, so it will not silently retry.
+   - High-risk calls (`exec_command`, `delete_file`, `forge_tool`, `unforge_tool`) still fall back to 1-click **Approve & Run / Deny** in the **Activity** tab by default — the high-risk guard outranks the approval mode in every direction, so switching to Countdown or Instant can never silently weaken it.
    - Forged tools show their live script source code in the **Tools** tab with a 1-click **Unforge Tool** action.
 
 ---
