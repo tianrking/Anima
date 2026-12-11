@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { formatToolResultBlock, parseAnimaCalls } from '../src/shared/callParser.ts';
+
+test('parses single and multiple <anima_call> blocks cleanly', () => {
+  const text = [
+    'Let me inspect the workspace first.',
+    '<anima_call id="c1" name="read_file">',
+    '{"path": "README.md", "start_line": 1, "end_line": 20}',
+    '</anima_call>',
+    'And search for routes:',
+    '<anima_call id=\'c2\' name=\'search_code\'>',
+    '```json\n{"pattern": "route_tools"}\n```',
+    '</anima_call>',
+  ].join('\n');
+
+  const calls = parseAnimaCalls(text);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].id, 'c1');
+  assert.equal(calls[0].name, 'read_file');
+  assert.deepEqual(calls[0].arguments, { path: 'README.md', start_line: 1, end_line: 20 });
+  assert.equal(calls[0].parseError, undefined);
+
+  assert.equal(calls[1].id, 'c2');
+  assert.equal(calls[1].name, 'search_code');
+  assert.deepEqual(calls[1].arguments, { pattern: 'route_tools' });
+});
+
+test('flags invalid JSON arguments without crashing', () => {
+  const calls = parseAnimaCalls('<anima_call id="bad" name="write_file">{broken json}</anima_call>');
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].parseError?.includes('Invalid JSON'));
+});
+
+test('formats <anima_result> blocks clearly', () => {
+  const out = formatToolResultBlock('c1', 'read_file', 'hello world', false);
+  assert.match(out, /<anima_result id="c1" name="read_file" status="ok">/);
+  assert.match(out, /hello world/);
+  assert.match(out, /<\/anima_result>/);
+});

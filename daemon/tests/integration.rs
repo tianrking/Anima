@@ -1,0 +1,542 @@
+use futures::{SinkExt, StreamExt};
+use anima::build_runtime;
+use anima::config::{init_home, tools_dir_path, AnimaConfig};
+use anima::sandbox::{CommandGuard, PathSandbox};
+use anima::tools::{dispatch_tool_call, ToolContext};
+use anima::util::atomic_write;
+use serde_json::{json, Value};
+use std::fs;
+use std::sync::Arc;
+use std::time::Duration;
+use tempfile::tempdir;
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message as WsMessage};
+
+fn make_ctx(home: &std::path::Path, root: &std::path::Path, mut cfg: AnimaConfig) -> ToolContext {
+    cfg.security.allowed_roots = vec![root.to_string_lossy().to_string()];
+    let rt = build_runtime(home, cfg.clone(), false).unwrap();
+    let sandbox = Arc::new(PathSandbox::new(&cfg.security.allowed_roots).unwrap());
+    let command_guard = Arc::new(CommandGuard::new(&cfg.security.blocked_command_patterns).unwrap());
+    ToolContext {
+        config: Arc::new(cfg),
+        sandbox,
+        command_guard,
+        registry: rt.registry,
+        tools_dir: tools_dir_path(home),
+    }
+}
+
+#[tokio::test]
+async fn sandbox_blocks_traversal_and_symlink_escape() {
+    let outside = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+
+    let secret_outside = outside.path().join("secret.txt");
+    fs::write(&secret_outside, "top-secret").unwrap();
+
+    #[cfg(unix)]
+    {
+        let symlink_in_root = root.path().join("escape_link.txt");
+        std::os::unix::fs::symlink(&secret_outside, &symlink_in_root).unwrap();
+
+        let dir_link = root.path().join("escape_dir");
+        std::os::unix::fs::symlink(outside.path(), &dir_link).unwrap();
+    }
+
+    let ctx = make_ctx(home.path(), root.path(), AnimaConfig::default());
+
+    // 1. ../ traversal on read
+    let traversal = format!("../{}/secret.txt", outside.path().file_name().unwrap().to_str().unwrap());
+    assert!(dispatch_tool_call(&ctx, "read_file", json!({ "path": traversal }))
+        .await
+        .is_err());
+
+    // 2. ../ traversal on write
+    assert!(dispatch_tool_call(
+        &ctx,
+        "write_file",
+        json!({ "path": "../evil_write.txt", "content": "x" })
+    )
+    .await
+    .is_err());
+
+    // 3. Symlink escape on read and write
+    #[cfg(unix)]
+    {
+        assert!(dispatch_tool_call(&ctx, "read_file", json!({ "path": "escape_link.txt" }))
+            .await
+            .is_err());
+        assert!(dispatch_tool_call(
+            &ctx,
+            "write_file",
+            json!({ "path": "escape_link.txt", "content": "hijack" })
+        )
+        .await
+        .is_err());
+        assert!(dispatch_tool_call(
+            &ctx,
+            "write_file",
+            json!({ "path": "escape_dir/new_escape.txt", "content": "hijack" })
+        )
+        .await
+        .is_err());
+        assert_eq!(fs::read_to_string(&secret_outside).unwrap(), "top-secret");
+    }
+
+    // 4. Deleting root directory is refused
+    let del_root = dispatch_tool_call(
+        &ctx,
+        "delete_file",
+        json!({ "path": root.path().to_str().unwrap(), "permanent": true }),
+    )
+    .await
+    .unwrap();
+    assert!(del_root.is_error);
+}
+
+#[tokio::test]
+async fn atomic_fs_edit_list_move_and_permanent_delete_guard() {
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let ctx = make_ctx(home.path(), root.path(), AnimaConfig::default());
+
+    // Write file
+    let w = dispatch_tool_call(
+        &ctx,
+        "write_file",
+        json!({
+            "path": "src/demo.txt",
+            "content": "line1\nline2\nline3\nline4\n"
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!w.is_error);
+
+    // Read sliced lines
+    let r = dispatch_tool_call(
+        &ctx,
+        "read_file",
+        json!({ "path": "src/demo.txt", "start_line": 2, "end_line": 3 }),
+    )
+    .await
+    .unwrap();
+    assert!(!r.is_error);
+    assert!(r.text.contains("lines 2-3 of 4"));
+    assert!(r.text.contains("line2\nline3"));
+    assert!(!r.text.contains("line1"));
+
+    // Dry-run edit should not modify file
+    let dry = dispatch_tool_call(
+        &ctx,
+        "edit_file",
+        json!({
+            "path": "src/demo.txt",
+            "old_text": "line2",
+            "new_text": "LINE_TWO",
+            "dry_run": true
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!dry.is_error);
+    assert!(dry.text.contains("-line2"));
+    assert!(dry.text.contains("+LINE_TWO"));
+    assert_eq!(
+        fs::read_to_string(root.path().join("src/demo.txt")).unwrap(),
+        "line1\nline2\nline3\nline4\n"
+    );
+
+    // Real edit by line range
+    let ed = dispatch_tool_call(
+        &ctx,
+        "edit_file",
+        json!({
+            "path": "src/demo.txt",
+            "start_line": 2,
+            "end_line": 3,
+            "new_text": "two\nthree"
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!ed.is_error);
+    assert_eq!(
+        fs::read_to_string(root.path().join("src/demo.txt")).unwrap(),
+        "line1\ntwo\nthree\nline4\n"
+    );
+
+    // List dir
+    let ls = dispatch_tool_call(&ctx, "list_dir", json!({ "sort_by": "name" }))
+        .await
+        .unwrap();
+    assert!(!ls.is_error);
+    assert!(ls.text.contains("src/demo.txt"));
+
+    // Move file
+    let mv = dispatch_tool_call(
+        &ctx,
+        "move_file",
+        json!({ "source": "src/demo.txt", "destination": "src/moved.txt" }),
+    )
+    .await
+    .unwrap();
+    assert!(!mv.is_error);
+    assert!(!root.path().join("src/demo.txt").exists());
+    assert!(root.path().join("src/moved.txt").exists());
+
+    // Permanent delete blocked when allow_permanent_delete=false
+    let del_blocked = dispatch_tool_call(
+        &ctx,
+        "delete_file",
+        json!({ "path": "src/moved.txt", "permanent": true }),
+    )
+    .await
+    .unwrap();
+    assert!(del_blocked.is_error);
+    assert!(root.path().join("src/moved.txt").exists());
+
+    // Permanent delete allowed when config permits
+    let mut cfg2 = AnimaConfig::default();
+    cfg2.security.allow_permanent_delete = true;
+    let ctx2 = make_ctx(home.path(), root.path(), cfg2);
+    let del_ok = dispatch_tool_call(
+        &ctx2,
+        "delete_file",
+        json!({ "path": "src/moved.txt", "permanent": true }),
+    )
+    .await
+    .unwrap();
+    assert!(!del_ok.is_error);
+    assert!(!root.path().join("src/moved.txt").exists());
+}
+
+#[tokio::test]
+async fn exec_command_guard_timeout_and_truncation() {
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let mut cfg = AnimaConfig::default();
+    cfg.exec.max_output_bytes = 256;
+    let ctx = make_ctx(home.path(), root.path(), cfg);
+
+    // Blocked dangerous command
+    assert!(dispatch_tool_call(
+        &ctx,
+        "exec_command",
+        json!({ "command": "rm -rf /" })
+    )
+    .await
+    .is_err());
+
+    // Normal command with stdout & stderr
+    let ok = dispatch_tool_call(
+        &ctx,
+        "exec_command",
+        json!({ "command": "echo out_ok && echo err_ok >&2" }),
+    )
+    .await
+    .unwrap();
+    assert!(!ok.is_error);
+    assert!(ok.text.contains("exit_code: 0"));
+    assert!(ok.text.contains("out_ok"));
+    assert!(ok.text.contains("err_ok"));
+
+    // Large output truncated cleanly
+    let big = dispatch_tool_call(
+        &ctx,
+        "exec_command",
+        json!({ "command": "python3 -c \"print('A' * 2000)\"" }),
+    )
+    .await
+    .unwrap();
+    assert!(!big.is_error);
+    assert!(big.text.contains("truncated"));
+
+    // Timeout kills process group
+    let to = dispatch_tool_call(
+        &ctx,
+        "exec_command",
+        json!({
+            "command": "sleep 5",
+            "timeout_ms": 200
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(to.is_error);
+    assert!(to.text.contains("TIMED OUT"));
+}
+
+#[tokio::test]
+async fn forge_tool_execute_and_preserve_on_invalid_reload() {
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let ctx = make_ctx(home.path(), root.path(), AnimaConfig::default());
+
+    let forged = dispatch_tool_call(
+        &ctx,
+        "forge_tool",
+        json!({
+            "name": "sum_pair",
+            "description": "Add two numbers a and b",
+            "runtime": "python3",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "a": { "type": "number" },
+                    "b": { "type": "number" }
+                },
+                "required": ["a", "b"]
+            },
+            "code": "import json, sys\ndata = json.load(sys.stdin)\nprint(json.dumps({'sum': data['a'] + data['b']}))"
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!forged.is_error, "{}", forged.text);
+
+    let call = dispatch_tool_call(&ctx, "sum_pair", json!({ "a": 19, "b": 23 }))
+        .await
+        .unwrap();
+    assert!(!call.is_error);
+    let parsed: Value = serde_json::from_str(call.text.trim()).unwrap();
+    assert_eq!(parsed["sum"], 42);
+
+    // Corrupt sum_pair.toml manually and trigger reload; old valid tool MUST be preserved!
+    let manifest_path = ctx.tools_dir.join("sum_pair.toml");
+    atomic_write(&manifest_path, b"this is not valid = [ toml").unwrap();
+    let summary = ctx
+        .registry
+        .reload_from_dir(&ctx.tools_dir, &ctx.config.forge.allowed_runtimes);
+    assert!(!summary.errors.is_empty());
+    assert!(ctx.registry.lookup("sum_pair").is_some());
+
+    // List forged tools
+    let listed = dispatch_tool_call(&ctx, "list_forged_tools", json!({ "include_code": true }))
+        .await
+        .unwrap();
+    assert!(listed.text.contains("sum_pair"));
+
+    // Unforge
+    let unforged = dispatch_tool_call(&ctx, "unforge_tool", json!({ "name": "sum_pair" }))
+        .await
+        .unwrap();
+    assert!(!unforged.is_error);
+    assert!(ctx.registry.lookup("sum_pair").is_none());
+}
+
+#[tokio::test]
+async fn websocket_mcp_handshake_forge_and_live_list_changed() {
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let mut cfg = init_home(home.path(), &[root.path().to_path_buf()], true).unwrap();
+    cfg.server.port = 0;
+
+    let rt = build_runtime(home.path(), cfg, true).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        axum::serve(listener, rt.router).await.unwrap();
+    });
+
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        HeaderValue::from_static("mcp-v1"),
+    );
+
+    let (mut ws, resp) = tokio_tungstenite::connect_async(req).await.unwrap();
+    assert_eq!(
+        resp.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()),
+        Some("mcp-v1")
+    );
+
+    // initialize
+    ws.send(WsMessage::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05" }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let init_msg = ws.next().await.unwrap().unwrap();
+    let init_json: Value = serde_json::from_str(init_msg.to_text().unwrap()).unwrap();
+    assert_eq!(init_json["id"], 1);
+    assert_eq!(init_json["result"]["capabilities"]["tools"]["listChanged"], true);
+
+    // forge_tool via WS
+    ws.send(WsMessage::Text(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "forge_tool",
+                "arguments": {
+                    "name": "ws_echo",
+                    "description": "Echo input JSON via sh",
+                    "runtime": "sh",
+                    "input_schema": { "type": "object", "properties": { "msg": { "type": "string" } } },
+                    "code": "cat"
+                }
+            }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let mut saw_list_changed = false;
+    let mut saw_call_reply = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline && !(saw_list_changed && saw_call_reply) {
+        if let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+            if let Ok(text) = msg.to_text() {
+                let v: Value = serde_json::from_str(text).unwrap();
+                if v.get("method").and_then(|m| m.as_str()) == Some("notifications/tools/list_changed") {
+                    saw_list_changed = true;
+                }
+                if v.get("id") == Some(&json!(2)) {
+                    assert_eq!(v["result"]["isError"], false);
+                    saw_call_reply = true;
+                }
+            }
+        }
+    }
+    assert!(saw_list_changed, "expected WS notifications/tools/list_changed push");
+    assert!(saw_call_reply, "expected WS tools/call reply");
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn sse_watcher_hot_reload_and_security_guards() {
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let mut cfg = init_home(home.path(), &[root.path().to_path_buf()], true).unwrap();
+    cfg.server.port = 0;
+    cfg.server.auth_token = "secret-tok".to_string();
+
+    let rt = build_runtime(home.path(), cfg, true).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        axum::serve(listener, rt.router).await.unwrap();
+    });
+
+    let client = reqwest::Client::new();
+
+    // 1. Auth & origin guards
+    let unauth = client
+        .get(format!("http://{addr}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+
+    let bad_origin = client
+        .get(format!("http://{addr}/health?token=secret-tok"))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_origin.status().as_u16(), 403);
+
+    let ok_health = client
+        .get(format!("http://{addr}/health"))
+        .bearer_auth("secret-tok")
+        .header("Origin", "chrome-extension://abcdefghijklmnop")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_health.status().as_u16(), 200);
+
+    // 2. SSE connection + endpoint discovery
+    let mut sse_resp = client
+        .get(format!("http://{addr}/sse?token=secret-tok"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status().as_u16(), 200);
+
+    let mut buffer = String::new();
+    let endpoint_path = loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        buffer.push_str(&String::from_utf8_lossy(&chunk));
+        if let Some(pos) = buffer.find("\n\n") {
+            let block = buffer[..pos].to_string();
+            buffer = buffer[pos + 2..].to_string();
+            if let Some(data_line) = block.lines().find(|l| l.starts_with("data:")) {
+                break data_line.trim_start_matches("data:").trim().to_string();
+            }
+        }
+    };
+    assert!(endpoint_path.starts_with("/message?sessionId="));
+
+    // Drop a new tool directly onto disk -> OS file watcher debounce -> SSE push!
+    let tools_dir = tools_dir_path(home.path());
+    atomic_write(
+        &tools_dir.join("disk_hello.sh"),
+        b"#!/bin/sh\necho '{\"hello\":\"watcher\"}'\n",
+    )
+    .unwrap();
+    atomic_write(
+        &tools_dir.join("disk_hello.toml"),
+        br#"name = "disk_hello"
+description = "Loaded via OS file watcher"
+runtime = "sh"
+entrypoint = "disk_hello.sh"
+
+[input_schema]
+type = "object"
+"#,
+    )
+    .unwrap();
+
+    let mut saw_sse_push = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(Some(chunk))) = tokio::time::timeout(Duration::from_secs(2), sse_resp.chunk()).await {
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            if buffer.contains("notifications/tools/list_changed") {
+                saw_sse_push = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_sse_push, "expected SSE notifications/tools/list_changed after disk write, got: {buffer}");
+
+    // Call tools/list over POST /message
+    let post_res = client
+        .post(format!("http://{addr}{endpoint_path}"))
+        .json(&json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_res.status().as_u16(), 202);
+
+    let mut saw_disk_hello = false;
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < deadline2 {
+        if let Ok(Ok(Some(chunk))) = tokio::time::timeout(Duration::from_secs(2), sse_resp.chunk()).await {
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            if buffer.contains("disk_hello") {
+                saw_disk_hello = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_disk_hello, "expected disk_hello in SSE tools/list response");
+
+    server_task.abort();
+}

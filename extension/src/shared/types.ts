@@ -1,0 +1,95 @@
+export type ToolOrigin = 'builtin' | 'forged' | 'upstream';
+
+export type TransportType = 'websocket' | 'sse';
+
+export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface AnimaTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  origin: ToolOrigin;
+  runtime?: string;
+  upstream_name?: string;
+  entrypoint?: string;
+  code?: string;
+  score?: number;
+  pinned?: boolean;
+}
+
+export interface ToolCounts {
+  total: number;
+  builtin: number;
+  forged: number;
+  upstream: number;
+}
+
+export interface BridgeSettings {
+  transport: TransportType;
+  serverUrl: string;
+  authToken: string;
+  autoExecute: boolean;
+  autoInsert: boolean;
+  autoSend: boolean;
+  confirmHighRisk: boolean;
+  bm25Routing: boolean;
+  bm25TopK: number;
+}
+
+export const DEFAULT_BRIDGE_SETTINGS: BridgeSettings = {
+  transport: 'websocket',
+  serverUrl: 'ws://127.0.0.1:3006/ws',
+  authToken: '',
+  autoExecute: false,
+  autoInsert: true,
+  autoSend: false,
+  confirmHighRisk: true,
+  bm25Routing: false,
+  bm25TopK: 15,
+};
+
+export const HIGH_RISK_TOOLS = new Set(['exec_command', 'delete_file']);
+
+export interface ParsedToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  rawBlock: string;
+  parseError?: string;
+}
+
+export interface CallExecutionRecord {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  status: 'awaiting_approval' | 'running' | 'success' | 'error' | 'denied';
+  resultText?: string;
+  isError?: boolean;
+  durationMs?: number;
+  timestamp: number;
+}
+
+export interface DaemonSnapshot {
+  status: ConnectionStatus;
+  error?: string;
+  serverUrl: string;
+  transport: TransportType;
+  tools: AnimaTool[];
+  counts: ToolCounts;
+  hotLoadedNames: string[];
+}
+
+export type RuntimeRequest =
+  | { type: 'ANIMA_GET_STATE' }
+  | { type: 'ANIMA_RECONNECT'; settings?: Partial<BridgeSettings> }
+  | { type: 'ANIMA_DISCONNECT' }
+  | { type: 'ANIMA_REFRESH_TOOLS' }
+  | { type: 'ANIMA_CALL_TOOL'; name: string; arguments: Record<string, unknown> }
+  | { type: 'ANIMA_ROUTE_TOOLS'; query: string; topK: number; alwaysInclude: string[] }
+  | { type: 'ANIMA_GET_SETTINGS' }
+  | { type: 'ANIMA_SAVE_SETTINGS'; settings: Partial<BridgeSettings> };
+
+export type RuntimeBroadcast = {
+  type: 'ANIMA_STATE_UPDATED';
+  snapshot: DaemonSnapshot;
+};
