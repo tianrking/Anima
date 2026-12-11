@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::registry::ToolDefinition;
 use crate::tools::{ToolContext, ToolOutput};
-use crate::util::truncate_head_tail;
+use crate::util::{portable_rel_path, truncate_head_tail};
 
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![
@@ -142,11 +142,7 @@ pub async fn search_code(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
             continue;
         }
 
-        let rel = path
-            .strip_prefix(&root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = portable_rel_path(path, &root);
         if let Some(g) = &glob_re {
             let cmp = if rel.is_empty() {
                 path.file_name().and_then(|s| s.to_str()).unwrap_or("")
@@ -283,11 +279,7 @@ pub async fn find_files(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         if !path.is_file() || !is_path_within_sandbox(ctx, path) {
             continue;
         }
-        let rel = path
-            .strip_prefix(&root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = portable_rel_path(path, &root);
 
         if let Some(g) = &glob_re {
             if !g.is_match(&rel) {

@@ -2,6 +2,22 @@ pub mod atomic;
 
 pub use atomic::{atomic_write, atomic_write_executable};
 
+use std::path::Path;
+
+/// Renders `path` relative to `root` using `/` separators on every platform.
+///
+/// Every tool listing that names files goes through here. The model reads
+/// these paths and feeds them straight back as JSON arguments, where a Windows
+/// `\` has to be escaped and routinely is not; forward slashes keep the output
+/// byte-identical across platforms and are accepted by the Windows path APIs
+/// the sandbox resolves through.
+pub fn portable_rel_path(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// Truncate UTF-8 text using a 60% head / 40% tail strategy when `s.len() > max_bytes`.
 /// Always splits on valid UTF-8 character boundaries.
 pub fn truncate_head_tail(s: &str, max_bytes: usize) -> (String, bool) {
@@ -46,7 +62,27 @@ pub fn truncate_head_tail(s: &str, max_bytes: usize) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::truncate_head_tail;
+    use super::{portable_rel_path, truncate_head_tail};
+    use std::path::Path;
+
+    #[test]
+    fn rel_paths_use_forward_slashes_on_every_platform() {
+        // Built with `join` so the input carries the host separator: `ws\src`
+        // on Windows, `ws/src` elsewhere. Both must render identically, which
+        // is what keeps `list_dir`, `search_code` and `find_files` agreeing on
+        // one format for the model.
+        let root = Path::new("ws");
+        let nested = root.join("src").join("demo.txt");
+        let rendered = portable_rel_path(&nested, root);
+        assert_eq!(rendered, "src/demo.txt");
+        assert!(!rendered.contains('\\'));
+
+        // A path outside the root is rendered whole rather than silently dropped.
+        let outside = Path::new("other").join("file.txt");
+        assert_eq!(portable_rel_path(&outside, root), "other/file.txt");
+
+        assert_eq!(portable_rel_path(root, root), "");
+    }
 
     #[test]
     fn truncate_preserves_short_and_utf8_boundaries() {

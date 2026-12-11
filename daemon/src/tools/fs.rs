@@ -8,7 +8,7 @@ use walkdir::WalkDir;
 
 use crate::registry::ToolDefinition;
 use crate::tools::{ToolContext, ToolOutput};
-use crate::util::{atomic_write, truncate_head_tail};
+use crate::util::{atomic_write, portable_rel_path, truncate_head_tail};
 
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![
@@ -400,11 +400,7 @@ pub async fn list_dir(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
             Ok(m) => m,
             Err(_) => continue,
         };
-        let rel = path
-            .strip_prefix(&resolved)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .to_string();
+        let rel = portable_rel_path(path, &resolved);
         let modified_secs = meta
             .modified()
             .ok()
