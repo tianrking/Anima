@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::process::Command as StdCommand;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -216,11 +215,7 @@ async fn main() -> Result<()> {
 
             println!("  runtimes:");
             for rt in &cfg.forge.allowed_runtimes {
-                let ok = StdCommand::new(rt)
-                    .arg("--version")
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
+                let ok = anima::tools::forge::probe_runtime(rt);
                 println!(
                     "    - {:<10} {}",
                     rt,

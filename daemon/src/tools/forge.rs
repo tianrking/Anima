@@ -322,25 +322,56 @@ pub async fn execute_dynamic_tool(
     Ok(ToolOutput::ok(res.stdout))
 }
 
+/// Confirms a candidate really is a Python interpreter.
+///
+/// A zero exit status is not enough on Windows: `python3.exe` is usually the
+/// Microsoft Store *App Execution Alias* stub, which is not Python at all and
+/// can succeed while printing an install advert. Require the version banner,
+/// which Python 3 writes to stdout (and Python 2 to stderr).
+///
+/// `--version` is also passed to the `py` launcher deliberately — probing bare
+/// `py -3` would start an interactive interpreter and block on stdin.
+pub fn probe_python(cmd: &str, args: &[&str]) -> bool {
+    std::process::Command::new(cmd)
+        .args(args)
+        .arg("--version")
+        .output()
+        .map(|out| {
+            out.status.success()
+                && (String::from_utf8_lossy(&out.stdout)
+                    .trim_start()
+                    .starts_with("Python ")
+                    || String::from_utf8_lossy(&out.stderr)
+                        .trim_start()
+                        .starts_with("Python "))
+        })
+        .unwrap_or(false)
+}
+
+/// Reports whether a configured forge runtime is actually usable on this host.
+/// Python candidates go through the stricter banner check; everything else only
+/// has to answer `--version` successfully.
+pub fn probe_runtime(runtime: &str) -> bool {
+    match runtime {
+        "python3" | "python" | "py" => probe_python(runtime, &[]),
+        other => std::process::Command::new(other)
+            .arg("--version")
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false),
+    }
+}
+
 #[cfg(windows)]
 fn resolve_windows_python_program() -> (&'static str, Option<&'static str>) {
     static WIN_PY: std::sync::OnceLock<(&'static str, Option<&'static str>)> =
         std::sync::OnceLock::new();
     *WIN_PY.get_or_init(|| {
-        let probe = |cmd: &str, arg: &str| {
-            std::process::Command::new(cmd)
-                .arg(arg)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        };
-        if probe("python3", "--version") {
+        if probe_python("python3", &[]) {
             ("python3", None)
-        } else if probe("python", "--version") {
+        } else if probe_python("python", &[]) {
             ("python", None)
-        } else if probe("py", "-3") {
+        } else if probe_python("py", &["-3"]) {
             ("py", Some("-3"))
         } else {
             ("python", None)

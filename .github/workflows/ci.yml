@@ -12,29 +12,21 @@ concurrency:
 
 jobs:
   rust-lint:
-    name: Rust Format & Clippy
+    name: Rust Format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: daemon -> target
+          components: rustfmt
 
       - name: Check formatting
         working-directory: daemon
         run: cargo fmt --check
 
-      - name: Run Clippy (-D warnings)
-        working-directory: daemon
-        run: cargo clippy --all-targets -- -D warnings
-
   rust-test:
-    name: Rust Test & Release (${{ matrix.os }})
+    name: Rust Clippy, Test & Release (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -44,10 +36,26 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: daemon -> target
+
+      # The integration suite forges and executes Python tools, so the
+      # interpreter is a declared dependency rather than whatever the runner
+      # image happens to ship. Windows images carry no real `python3.exe`.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Runs on every OS: `cfg(windows)` code and test-only targets are
+      # compiled nowhere else, so a lint-clean Linux build proved nothing
+      # about them.
+      - name: Run Clippy (-D warnings)
+        working-directory: daemon
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Run Rust unit & integration tests
         working-directory: daemon

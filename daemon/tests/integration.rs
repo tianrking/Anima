@@ -18,22 +18,23 @@ fn make_ctx(home: &std::path::Path, root: &std::path::Path, mut cfg: AnimaConfig
     rt.ctx
 }
 
+/// Resolves a real Python interpreter for the tests that shell out to one.
+///
+/// Uses the same banner check as the daemon so a Windows `python3.exe` App
+/// Execution Alias stub — which exits successfully without being Python — is
+/// rejected instead of being handed to `exec_command`.
 fn test_python_bin() -> &'static str {
     static PY_BIN: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
     PY_BIN.get_or_init(|| {
         for candidate in ["python3", "python"] {
-            if std::process::Command::new(candidate)
-                .arg("--version")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-            {
+            if anima::tools::forge::probe_python(candidate, &[]) {
                 return candidate;
             }
         }
-        "python3"
+        panic!(
+            "no usable Python interpreter on PATH: the integration suite forges and executes \
+             Python tools, so CI must provide one (see actions/setup-python in .github/workflows/ci.yml)"
+        );
     })
 }
 

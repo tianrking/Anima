@@ -4,6 +4,11 @@ use std::path::Path;
 use uuid::Uuid;
 
 fn write_temp_and_rename(path: &Path, bytes: &[u8], executable: bool) -> io::Result<()> {
+    // Windows has no executable bit: forged scripts are always launched through
+    // their interpreter, so the flag simply has nothing to apply there.
+    #[cfg(not(unix))]
+    let _ = executable;
+
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
