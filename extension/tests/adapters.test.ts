@@ -1,30 +1,65 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  AdapterRegistry,
   classifyGeminiButtonIconOrLabel,
   isAiStudioAppsRoute,
   isSameAiStudioConversation,
   isSameGeminiConversation,
+  listRegisteredAdapters,
   resolveSiteAdapter,
 } from '../src/content/adapters/index.ts';
 
-test('resolveSiteAdapter prioritizes Google Gemini and Google AI Studio accurately', () => {
-  const gemini = resolveSiteAdapter('gemini.google.com');
-  assert.equal(gemini.id, 'gemini');
-  assert.equal(gemini.label, 'Gemini');
+test('defaultRegistry registers all 14 decoupled site adapters with Google primary tier first', () => {
+  const list = listRegisteredAdapters();
+  assert.equal(list.length, 14);
+  assert.equal(list[0].id, 'gemini');
+  assert.equal(list[0].tier, 'primary');
+  assert.equal(list[1].id, 'aistudio');
+  assert.equal(list[1].tier, 'primary');
 
-  const studio = resolveSiteAdapter('aistudio.google.com');
-  assert.equal(studio.id, 'aistudio');
-  assert.equal(studio.label, 'AI Studio');
+  const cases: Array<{ host: string; path?: string; expectedId: string }> = [
+    { host: 'gemini.google.com', expectedId: 'gemini' },
+    { host: 'aistudio.google.com', expectedId: 'aistudio' },
+    { host: 'chatgpt.com', expectedId: 'chatgpt' },
+    { host: 'chat.openai.com', expectedId: 'chatgpt' },
+    { host: 'claude.ai', expectedId: 'claude' },
+    { host: 'chat.deepseek.com', expectedId: 'deepseek' },
+    { host: 'grok.com', expectedId: 'grok' },
+    { host: 'x.com', path: '/i/grok', expectedId: 'grok' },
+    { host: 'x.com', path: '/home', expectedId: 'generic' },
+    { host: 'kimi.com', expectedId: 'kimi' },
+    { host: 'kimi.moonshot.cn', expectedId: 'kimi' },
+    { host: 'chat.qwen.ai', expectedId: 'qwen' },
+    { host: 'www.perplexity.ai', expectedId: 'perplexity' },
+    { host: 'chat.mistral.ai', expectedId: 'mistral' },
+    { host: 'openrouter.ai', expectedId: 'openrouter' },
+    { host: 't3.chat', expectedId: 't3chat' },
+    { host: 'github.com', path: '/copilot/c/123', expectedId: 'ghcopilot' },
+    { host: 'github.com', path: '/tianrking/Anima', expectedId: 'generic' },
+    { host: 'chat.z.ai', expectedId: 'z' },
+    { host: 'example.com', expectedId: 'generic' },
+  ];
 
-  const gpt = resolveSiteAdapter('chatgpt.com');
-  assert.equal(gpt.id, 'chatgpt');
+  for (const tc of cases) {
+    const adapter = resolveSiteAdapter(tc.host, tc.path ?? '');
+    assert.equal(
+      adapter.id,
+      tc.expectedId,
+      `Expected ${tc.host}${tc.path ?? ''} -> ${tc.expectedId}, got ${adapter.id}`,
+    );
+  }
+});
 
-  const claude = resolveSiteAdapter('claude.ai');
-  assert.equal(claude.id, 'claude');
-
-  const fallback = resolveSiteAdapter('example.com');
-  assert.equal(fallback.id, 'generic');
+test('AdapterRegistry allows isolated extension/override without modifying core router', () => {
+  const reg = new AdapterRegistry();
+  assert.equal(reg.resolve('custom.ai').id, 'generic');
+  reg.register({
+    ...resolveSiteAdapter('chatgpt.com'),
+    id: 'chatgpt',
+    matches: host => host === 'custom.chatgpt.internal',
+  });
+  assert.equal(reg.resolve('custom.chatgpt.internal').id, 'chatgpt');
 });
 
 test('isSameGeminiConversation preserves turn state across first-turn /app -> /app/<id> migration', () => {

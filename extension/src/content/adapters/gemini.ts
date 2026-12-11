@@ -1,5 +1,7 @@
 import {
+  attachFileToDom,
   extractMaterialIconName,
+  findFirstVisible,
   isButtonEnabled,
   isElementVisible,
   pollUntil,
@@ -137,14 +139,37 @@ function isGeminiGeneratingNow(): boolean {
   return Boolean(document.querySelector('button.stop-button:not([hidden])'));
 }
 
+const GEMINI_INLINE_ANCHOR_SELECTORS = [
+  '.leading-actions-wrapper',
+  '.input-area .actions',
+  '.chat-input-actions',
+  '.input-area-container .actions-wrapper',
+];
+
+const GEMINI_DROP_ZONES = [
+  'div[xapfileselectordropzone]',
+  '.text-input-field',
+  '.input-area',
+  '.ql-editor',
+  '.chat-input-container',
+];
+
 export const geminiAdapter: SiteAdapter = {
   id: 'gemini',
   label: 'Gemini',
+  tier: 'primary',
   matches: hostname => /(^|\.)gemini\.google\.com$/i.test(hostname),
   subMode: () => 'Chat',
   isSameConversation: isSameGeminiConversation,
   getInputText: () => readEditor(findGeminiInput()),
   insertText: text => writeEditor(findGeminiInput(), text),
+  attachFile: file =>
+    attachFileToDom(file, {
+      fileInputSelectors: ['input[type="file"]'],
+      dropZoneSelectors: GEMINI_DROP_ZONES,
+      editor: findGeminiInput(),
+    }),
+  getInlineAnchor: () => findFirstVisible(GEMINI_INLINE_ANCHOR_SELECTORS),
   clickSend: () => {
     const btn = findGeminiSendButton();
     if (!isButtonEnabled(btn)) return false;

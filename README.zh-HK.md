@@ -44,7 +44,7 @@
 | **熱重載與自生成** | 需重啟代理或手動重整 | 自動勾選新發現的工具 | **`notify` 150ms 防抖 + Tool Forge（`python3`/`bash`/`sh`）+ 推送 `list_changed` 無感自動啟用** |
 | **對話內授權擴展能力** | 不支援 | 不支援 | **兩階段 `propose_capability`**：AI 於對話中提議 `add_root` / `mount_upstream` / `unmount_upstream` / `forge_tool`，使用者點擊側邊欄 **Authorize & Activate** 即刻生效免重啟 |
 | **外部 MCP 與意圖路由** | 依賴外部代理聚合 | 依賴外部代理聚合 | **Rust 守護行程內建 Stdio 多路複用器（`[[upstreams]]`）+ BM25 Top-K 路由器（`POST /api/route-tools`）** |
-| **執行體驗與風控審計** | 單次解析與插入 | 強化多輪單塊顯示 | **多呼叫並行執行合併為單一 `<anima_result>`**、提示詞回顯過濾、SPA 歷史防重播、草稿保護自動送出、ProseMirror/Quill 換行安全寫入、**UI 高危審批閘門 + JSONL 審計日誌** |
+| **執行體驗與風控審計** | 單次解析與插入 | 支援大輸出轉附件與多輪單塊 | **14 站點完全解耦註冊架構（Gemini 與 AI Studio 為主戰場）**、**Shadow-DOM 輸入框內嵌 Chip**、**超長結果自動轉 `.txt` 附件上傳**、多呼叫並行合併 `<anima_result>`、提示詞回顯過濾、SPA 防重播、草稿保護、**UI 高危閘門 + JSONL 審計日誌** |
 
 ---
 
@@ -53,8 +53,8 @@
 ```mermaid
 flowchart LR
     subgraph Browser["1. 前端控制層 — Anima Bridge（100% MIT, Shadow DOM）"]
-        DOM["多站點適配層\nGemini · AI Studio · ChatGPT · Claude"]
-        UI["Shadow DOM 側邊欄\nTools · 能力授權卡 · 高危審批 · 動態與審計"]
+        DOM["解耦站點註冊表（14 站點）\n核心：Gemini · AI Studio (Chat + /apps)\n獨立模組：ChatGPT · Claude · DeepSeek · Grok · Kimi · Qwen 等"]
+        UI["Shadow DOM 側邊欄 + 輸入框 Chip\nTools · 能力授權卡 · 超長 .txt 自動附件 · 高危審批"]
         Clients["原生 WS (mcp-v1) 與 SSE 用戶端\n自動啟用未知新工具 · MV3 Alarms 保活"]
         DOM <--> UI <--> Clients
     end
@@ -248,8 +248,9 @@ anima service install --root C:\Users\you\Projects\my-repo
 ### 連接瀏覽器並開始對話
 
 1. 確認守護行程已就緒（執行 `anima doctor` 或開啟 `http://127.0.0.1:3006/health`）。
-2. 開啟 **Google Gemini**（`gemini.google.com`）或 **Google AI Studio**（`aistudio.google.com`，同時支援對話模式與 `/apps` Build 模式；亦支援 ChatGPT / Claude），點擊右下角 **Anima** 懸浮鈕並點擊 **Insert Tools**（預設連線 `ws://127.0.0.1:3006/ws`）。
+2. 開啟 **Google Gemini**（`gemini.google.com`）或 **Google AI Studio**（`aistudio.google.com`，同時支援對話模式與 `/apps` Build 模式），亦支援其餘 12 個獨立解耦站點（**ChatGPT**、**Claude**、**DeepSeek**、**Grok**、**Kimi**、**Qwen**、**Perplexity**、**Mistral**、**OpenRouter**、**T3 Chat**、**GitHub Copilot**、**Z.ai**）。點擊輸入框內的 **⚡ MCP** 快捷徽章或右下角 **Anima** 懸浮鈕，點擊 **Insert Tools**（預設連線 `ws://127.0.0.1:3006/ws`）。
    - Gemini 與 AI Studio 適配層內建跨語系 Material 圖示識別、思考區塊（Thinking / Thought）過濾、`/apps` 右側 Monaco 編輯器防誤寫保護，以及首輪 URL 遷移（`/app` &rarr; `/app/<id>`、`/prompts/new_chat` &rarr; `/prompts/<id>`）對話狀態無縫延續。
+   - 超長輸出（預設 `>= 12,000` 字元）會透過 `DataTransfer` / 拖放區自動轉為 `.txt` 檔案附件上傳，並只在輸入框寫入精簡的 `<anima_result_attachment>` 指標標籤。
    - 高危指令（`exec_command`、`delete_file`、`forge_tool`、`unforge_tool`）預設在 **Activity** 分頁暫停等待 **Approve & Run / Deny** 人工審批。
    - 動態鍛造工具支援在 **Tools** 分頁直接展開腳本原始碼並一鍵 **Unforge Tool**。
 
@@ -319,7 +320,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test --offline
 cargo build --release --offline
 
-# 2. 瀏覽器擴充功能安全審計、型別檢查、單元測試（15 項測試）與建置
+# 2. 瀏覽器擴充功能安全審計、型別檢查、單元測試（18 項測試）與建置
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check

@@ -34,6 +34,9 @@ export interface BridgeSettings {
   confirmHighRisk: boolean;
   bm25Routing: boolean;
   bm25TopK: number;
+  autoAttachLargeResults: boolean;
+  largeResultThreshold: number;
+  showInlineChip: boolean;
 }
 
 export const DEFAULT_BRIDGE_SETTINGS: BridgeSettings = {
@@ -46,6 +49,9 @@ export const DEFAULT_BRIDGE_SETTINGS: BridgeSettings = {
   confirmHighRisk: true,
   bm25Routing: false,
   bm25TopK: 15,
+  autoAttachLargeResults: true,
+  largeResultThreshold: 12000,
+  showInlineChip: true,
 };
 
 export const HIGH_RISK_TOOLS = new Set([

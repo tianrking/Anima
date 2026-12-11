@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   executeBatchCalls,
   formatAuthorizedCapabilityResult,
+  prepareResultDelivery,
   shouldAutoSendAfterInsert,
 } from '../src/shared/batchExecutor.ts';
 import type { GrantApprovalResult, ParsedToolCall, PendingGrant } from '../src/shared/types.ts';
@@ -67,4 +68,21 @@ test('formatAuthorizedCapabilityResult formats newly authorized roots and tools'
   assert.match(formatted, /Unlocked allowed_root: \/tmp\/notes/);
   assert.match(formatted, /custom_weather\(city\): Fetch weather/);
   assert.match(formatted, /<anima_result id="grant-123" name="propose_capability" status="ok">/);
+});
+
+test('prepareResultDelivery switches huge payloads to .txt attachments and keeps small ones inline', () => {
+  const small = prepareResultDelivery('short result', { autoAttach: true, threshold: 12000, tag: 'read_file' });
+  assert.equal(small.mode, 'inline');
+
+  const bigText = 'x'.repeat(15000);
+  const big = prepareResultDelivery(bigText, { autoAttach: true, threshold: 12000, tag: 'search_code' });
+  assert.equal(big.mode, 'attachment');
+  if (big.mode === 'attachment') {
+    assert.equal(big.fileName, 'anima-result-search_code.txt');
+    assert.equal(big.fileContent.length, 15000);
+    assert.match(big.pointerText, /<anima_result_attachment file="anima-result-search_code.txt"/);
+  }
+
+  const disabled = prepareResultDelivery(bigText, { autoAttach: false, threshold: 12000, tag: 'search_code' });
+  assert.equal(disabled.mode, 'inline');
 });

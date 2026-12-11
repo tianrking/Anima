@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   executeBatchCalls,
   formatAuthorizedCapabilityResult,
+  prepareResultDelivery,
   shouldAutoSendAfterInsert,
 } from '../../shared/batchExecutor.ts';
 import { formatToolResultBlock, parseAnimaCalls } from '../../shared/callParser.ts';
@@ -24,6 +25,7 @@ import {
 } from '../../shared/types.ts';
 import { getConversationKey } from '../adapters/index.ts';
 import type { SiteAdapter } from '../adapters/types.ts';
+import { InlineChipController } from './InlineChip.ts';
 
 const ENABLED_STORAGE_KEY = 'anima.bridge.enabledTools';
 const KNOWN_STORAGE_KEY = 'anima.bridge.knownTools';
@@ -68,6 +70,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
 
   const processedSignaturesRef = useRef<Set<string>>(new Set());
   const conversationKeyRef = useRef<string>(getConversationKey());
+  const inlineChipRef = useRef<InlineChipController | null>(null);
+  const insertInstructionsRef = useRef<() => void>(() => {});
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const enabledRef = useRef(enabledTools);
@@ -166,14 +170,34 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
   }, [seedExistingHistoryCalls, syncEnablementFromTools]);
 
   const insertAndMaybeSend = useCallback(
-    (payloadText: string) => {
+    async (payloadText: string, tag?: string) => {
       if (!settingsRef.current.autoInsert) return;
       const before = adapter.getInputText();
-      const inserted = adapter.insertText(payloadText);
+
+      let textToInsert = payloadText;
+      const plan = prepareResultDelivery(payloadText, {
+        autoAttach: settingsRef.current.autoAttachLargeResults,
+        threshold: settingsRef.current.largeResultThreshold,
+        tag,
+      });
+      if (plan.mode === 'attachment') {
+        const file = new File([plan.fileContent], plan.fileName, {
+          type: 'text/plain;charset=utf-8',
+        });
+        const attached = await adapter.attachFile(file);
+        if (attached) {
+          textToInsert = plan.pointerText;
+          showToast(
+            `Attached ${plan.fileName} (${Math.max(1, Math.round(plan.fileContent.length / 1024))} KB)`,
+          );
+        }
+      }
+
+      const inserted = adapter.insertText(textToInsert);
       if (!inserted || !settingsRef.current.autoSend) return;
 
       const after = adapter.getInputText();
-      if (shouldAutoSendAfterInsert(before, after, payloadText)) {
+      if (shouldAutoSendAfterInsert(before, after, textToInsert)) {
         void adapter.clickSendAsync(2500);
       } else {
         showToast('Draft changed during run — auto-send skipped');
@@ -229,9 +253,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         }),
       );
 
-      insertAndMaybeSend(combinedMessage);
+      await insertAndMaybeSend(combinedMessage, calls[0]?.name ?? 'batch');
     },
-    [insertAndMaybeSend],
+    [adapter, insertAndMaybeSend],
   );
 
   const scanDomCalls = useCallback(
@@ -300,18 +324,55 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     [adapter, runBatchAndInsert, seedExistingHistoryCalls],
   );
 
-  // Observe assistant messages & SPA route changes
+  const syncInlineChip = useCallback(() => {
+    if (!inlineChipRef.current) {
+      inlineChipRef.current = new InlineChipController();
+    }
+    inlineChipRef.current.sync({
+      enabled: settingsRef.current.showInlineChip,
+      anchor: adapter.getInlineAnchor(),
+      status: snapshot.status,
+      enabledCount: enabledTools.size,
+      totalCount: snapshot.counts.total,
+      pendingAuthCount: snapshot.pendingGrants.length + pendingCalls.length,
+      onInsertTools: () => insertInstructionsRef.current(),
+      onOpenSidebar: () => setOpen(true),
+    });
+  }, [
+    adapter,
+    enabledTools.size,
+    pendingCalls.length,
+    snapshot.counts.total,
+    snapshot.pendingGrants.length,
+    snapshot.status,
+  ]);
+
+  useEffect(() => {
+    syncInlineChip();
+  }, [syncInlineChip, settings.showInlineChip]);
+
+  useEffect(() => {
+    return () => {
+      inlineChipRef.current?.unmount();
+    };
+  }, []);
+
+  // Observe assistant messages, inline anchor rerenders & SPA route changes
   useEffect(() => {
     const observer = new MutationObserver(() => {
       scanDomCalls(false);
+      syncInlineChip();
     });
     observer.observe(document.body, { childList: true, subtree: true });
-    const interval = setInterval(() => scanDomCalls(false), 1500);
+    const interval = setInterval(() => {
+      scanDomCalls(false);
+      syncInlineChip();
+    }, 1500);
     return () => {
       observer.disconnect();
       clearInterval(interval);
     };
-  }, [scanDomCalls]);
+  }, [scanDomCalls, syncInlineChip]);
 
   const toggleTool = (name: string) => {
     setEnabledTools(prev => {
@@ -362,7 +423,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
       }
       showToast(res.message ?? 'Capability authorized & activated');
       const resultBlock = formatAuthorizedCapabilityResult(grant, res);
-      insertAndMaybeSend(resultBlock);
+      await insertAndMaybeSend(resultBlock, `grant-${grant.action.kind}`);
     } finally {
       setBusyGrantId(null);
     }
@@ -436,6 +497,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     );
   };
 
+  insertInstructionsRef.current = () => {
+    void handleInsertInstructions();
+  };
+
   const handleApproveCall = (call: ParsedToolCall) => {
     setPendingCalls(prev => prev.filter(c => c.id !== call.id));
     void runBatchAndInsert([call]);
@@ -456,7 +521,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
       'Tool execution denied by user approval gate.',
       true,
     );
-    insertAndMaybeSend(block);
+    void insertAndMaybeSend(block, call.name);
   };
 
   const filteredTools = useMemo(() => {
@@ -853,6 +918,46 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
                 onChange={e => setSettings(s => ({ ...s, autoSend: e.target.checked }))}
               />
             </label>
+
+            <label className="anima-toggle">
+              <span>Show inline composer chip (⚡ MCP)</span>
+              <input
+                type="checkbox"
+                checked={settings.showInlineChip}
+                onChange={e => setSettings(s => ({ ...s, showInlineChip: e.target.checked }))}
+              />
+            </label>
+
+            <label className="anima-toggle">
+              <span>Auto-attach large results as .txt file</span>
+              <input
+                type="checkbox"
+                checked={settings.autoAttachLargeResults}
+                onChange={e =>
+                  setSettings(s => ({ ...s, autoAttachLargeResults: e.target.checked }))
+                }
+              />
+            </label>
+
+            {settings.autoAttachLargeResults && (
+              <label style={{ fontSize: 12 }}>
+                Attachment threshold (chars)
+                <input
+                  className="anima-input"
+                  type="number"
+                  min={2000}
+                  step={1000}
+                  style={{ marginTop: 4 }}
+                  value={settings.largeResultThreshold}
+                  onChange={e =>
+                    setSettings(s => ({
+                      ...s,
+                      largeResultThreshold: Math.max(2000, Number(e.target.value) || 12000),
+                    }))
+                  }
+                />
+              </label>
+            )}
 
             <label className="anima-toggle">
               <span>BM25 intent routing before instruction insert</span>

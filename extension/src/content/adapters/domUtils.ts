@@ -178,3 +178,93 @@ export function dispatchCtrlOrMetaEnter(el: Element | null): boolean {
   el.dispatchEvent(new KeyboardEvent('keyup', init));
   return true;
 }
+
+export function findFirstVisible(selectors: string[], excludeClosest?: string): Element | null {
+  for (const sel of selectors) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (excludeClosest && el.closest(excludeClosest)) continue;
+      if (isElementVisible(el)) return el;
+    }
+  }
+  return null;
+}
+
+/**
+ * Attaches a generated File into web AI composers cleanly via:
+ * 1) native `<input type="file">` DataTransfer assignment,
+ * 2) DragEvent (`dragenter`/`dragover`/`drop`) onto the drop zone, or
+ * 3) ClipboardEvent (`paste`) onto the active editor.
+ */
+export async function attachFileToDom(
+  file: File,
+  opts: {
+    fileInputSelectors?: string[];
+    dropZoneSelectors?: string[];
+    editor?: Element | null;
+  },
+): Promise<boolean> {
+  const buildDt = (): DataTransfer | null => {
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      return dt;
+    } catch {
+      return null;
+    }
+  };
+
+  const dtForInput = buildDt();
+  if (dtForInput) {
+    for (const sel of opts.fileInputSelectors ?? ['input[type="file"]']) {
+      const input = document.querySelector<HTMLInputElement>(sel);
+      if (!input) continue;
+      try {
+        input.files = dtForInput.files;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+
+  for (const sel of opts.dropZoneSelectors ?? []) {
+    const zone = document.querySelector(sel);
+    const dt = buildDt();
+    if (!zone || !dt) continue;
+    try {
+      for (const evtName of ['dragenter', 'dragover', 'drop'] as const) {
+        zone.dispatchEvent(
+          new DragEvent(evtName, {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer: dt,
+          }),
+        );
+      }
+      return true;
+    } catch {
+      // Try next zone
+    }
+  }
+
+  const dtForPaste = buildDt();
+  if (opts.editor && dtForPaste && typeof ClipboardEvent !== 'undefined') {
+    try {
+      (opts.editor as HTMLElement).focus?.();
+      opts.editor.dispatchEvent(
+        new ClipboardEvent('paste', {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dtForPaste,
+        }),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}

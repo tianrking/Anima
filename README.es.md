@@ -44,7 +44,7 @@
 | **Recarga y Autoforja** | Reinicio / recarga manual | Auto-activación de herramientas nuevas | **Watcher `notify` 150ms + Tool Forge (`python3`/`bash`/`sh`) + auto-activación instantánea vía `list_changed`** |
 | **Expansión Autorizada en Chat** | No soportado | No soportado | **Flujo bifásico `propose_capability`**: la IA propone `add_root`, `mount_upstream`, `unmount_upstream` o `forge_tool` y el usuario pulsa **Authorize & Activate** sin reiniciar |
 | **MCP Externos y Enrutamiento** | Agregación en proxy externo | Agregación en proxy externo | **Multiplexor Stdio en Rust (`[[upstreams]]`) + Enrutador BM25 Top-K (`POST /api/route-tools`)** |
-| **Ergonomía Web y Auditoría** | Parseo e inserción individual | Mejor soporte multiturno | **Lotes concurrentes en un único `<anima_result>`**, limpieza de eco de instrucciones, anti-replay SPA, guardia de borrador, inserción segura en ProseMirror/Quill, **guardia de riesgo en UI y registro JSONL** |
+| **Ergonomía Web y Auditoría** | Parseo e inserción individual | Subida de adjuntos y multiturno | **Registro desacoplado de 14 sitios (Gemini y AI Studio prioritarios)**, **Chip Shadow-DOM en barra de entrada**, **adjunto `.txt` automático en salidas largas**, lotes concurrentes en `<anima_result>`, anti-replay SPA, **guardia de riesgo y JSONL** |
 
 ---
 
@@ -53,8 +53,8 @@
 ```mermaid
 flowchart LR
     subgraph Browser["1. Capa de Control — Anima Bridge (100% MIT, Shadow DOM)"]
-        DOM["Adaptadores Web\nGemini · AI Studio · ChatGPT · Claude"]
-        UI["Barra Lateral Shadow DOM\nTools · Tarjetas de Autorización · Guardia de Riesgo · Auditoría"]
+        DOM["Registro Desacoplado (14 Sitios)\nPrincipal: Gemini · AI Studio (Chat + /apps)\nMódulos: ChatGPT · Claude · DeepSeek · Grok · Kimi · Qwen +6"]
+        UI["Sidebar Shadow DOM + Chip Integrado\nTools · Tarjetas Auth · Adjunto .txt · Guardia Riesgo"]
         Clients["Clientes Nativos WS (mcp-v1) y SSE\nAuto-activación ante list_changed · MV3 Alarms"]
         DOM <--> UI <--> Clients
     end
@@ -248,8 +248,9 @@ anima service install --root C:\Users\you\Projects\my-repo
 ### Conectar Chrome y Empezar a Usar
 
 1. Comprueba que el demonio esté activo (`anima doctor` o `http://127.0.0.1:3006/health`).
-2. Abre **Google Gemini** (`gemini.google.com`) o **Google AI Studio** (`aistudio.google.com`, modo Chat y Build `/apps`; además de soporte secundario para ChatGPT / Claude), pulsa el botón flotante **Anima** y haz clic en **Insert Tools** (conexión predeterminada: `ws://127.0.0.1:3006/ws`).
+2. Abre **Google Gemini** (`gemini.google.com`) o **Google AI Studio** (`aistudio.google.com`, modo Chat y Build `/apps`), o cualquiera de los 12 sitios adicionales desacoplados (**ChatGPT**, **Claude**, **DeepSeek**, **Grok**, **Kimi**, **Qwen**, **Perplexity**, **Mistral**, **OpenRouter**, **T3 Chat**, **GitHub Copilot**, **Z.ai**). Pulsa el chip **⚡ MCP** en el compositor o el botón flotante **Anima** y haz clic en **Insert Tools** (`ws://127.0.0.1:3006/ws`).
    - Los adaptadores de Gemini y AI Studio usan detección agnóstica de idioma mediante iconos Material, filtran bloques de pensamiento (`thought`), protegen el editor Monaco en `/apps` y preservan el seguimiento al migrar la URL del primer turno (`/app` &rarr; `/app/<id>`, `/prompts/new_chat` &rarr; `/prompts/<id>`).
+   - Las respuestas extensas (`>= 12,000` caracteres por defecto) se adjuntan automáticamente como archivo `.txt` vía `DataTransfer`, dejando solo un puntero compacto `<anima_result_attachment>` en el cuadro de texto.
    - Las llamadas de alto riesgo (`exec_command`, `delete_file`, `forge_tool`, `unforge_tool`) esperan confirmación **Approve & Run / Deny** en la pestaña **Activity** por defecto.
    - Las herramientas forjadas muestran su código fuente en **Tools** con un botón **Unforge Tool**.
 
@@ -319,7 +320,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test --offline
 cargo build --release --offline
 
-# 2. Auditoría de seguridad, tipos, pruebas unitarias (15 pruebas) y build de la extensión
+# 2. Auditoría de seguridad, tipos, pruebas unitarias (18 pruebas) y build de la extensión
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check

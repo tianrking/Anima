@@ -1,6 +1,8 @@
 import {
+  attachFileToDom,
   dispatchCtrlOrMetaEnter,
   extractMaterialIconName,
+  findFirstVisible,
   isButtonEnabled,
   isElementVisible,
   pollUntil,
@@ -161,14 +163,46 @@ function isAiStudioGenerating(): boolean {
   return false;
 }
 
+const AISTUDIO_INLINE_CHAT_ANCHORS = [
+  '.buttons-row .button-wrapper',
+  '.buttons-row',
+  '.prompt-box-container .buttons-row',
+  '.prompt-input-wrapper .actions-container',
+];
+
+const AISTUDIO_INLINE_APPS_ANCHORS = [
+  'ms-code-assistant-chat .input-container .actions',
+  'ms-code-assistant-chat .input-container',
+  'ms-applet-generator-form .actions',
+];
+
+const AISTUDIO_DROP_ZONES = [
+  '.prompt-box-container',
+  'ms-prompt-box',
+  'ms-code-assistant-chat .input-container',
+  'ms-applet-generator-form',
+];
+
 export const aiStudioAdapter: SiteAdapter = {
   id: 'aistudio',
   label: 'AI Studio',
+  tier: 'primary',
   matches: hostname => /(^|\.)aistudio\.google\.com$/i.test(hostname),
   subMode: () => (isAiStudioAppsRoute() ? 'Apps' : 'Chat'),
   isSameConversation: isSameAiStudioConversation,
   getInputText: () => readEditor(findAiStudioInput()),
   insertText: text => writeEditor(findAiStudioInput(), text),
+  attachFile: file =>
+    attachFileToDom(file, {
+      fileInputSelectors: ['input[type="file"]'],
+      dropZoneSelectors: AISTUDIO_DROP_ZONES,
+      editor: findAiStudioInput(),
+    }),
+  getInlineAnchor: () =>
+    findFirstVisible(
+      isAiStudioAppsRoute() ? AISTUDIO_INLINE_APPS_ANCHORS : AISTUDIO_INLINE_CHAT_ANCHORS,
+      '.monaco-editor',
+    ),
   clickSend: () => {
     const btn = findAiStudioSendButton();
     if (isButtonEnabled(btn)) {

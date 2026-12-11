@@ -44,7 +44,7 @@
 | **Hot-Reload & Self-Forging** | Restart / manual refresh | Auto-enables newly seen tools | **`notify` 150ms debounce + Tool Forge (`python3`/`bash`/`sh`) + live `list_changed` auto-enable** |
 | **Chat-Driven Capability Expansion** | Not supported | Not supported | **Two-phase `propose_capability`**: AI proposes `add_root`, `mount_upstream`, `unmount_upstream`, or `forge_tool`; user clicks **Authorize & Activate** in sidebar to unlock live without restarting |
 | **Upstream MCP & Intent Routing** | External proxy aggregation | External proxy aggregation | **Built-in Rust Stdio Multiplexer (`[[upstreams]]`) + BM25 Top-K Router (`POST /api/route-tools`)** |
-| **Execution UX & Safety** | Per-call parsing & insert | Improved single-block multi-turn UX | **Concurrent batch calls -> single combined `<anima_result>`**, `[Anima Local MCP Tools]` echo scrubbing, SPA history anti-replay, draft-guard auto-send, ProseMirror/Quill newline-safe insertion, **UI Risk Gate + JSONL Audit Log** |
+| **Execution UX & Safety** | Per-call parsing & insert | Large attachment upload + multi-turn UX | **14 decoupled site adapters (Gemini & AI Studio primary)**, **Shadow-DOM Inline Chip**, **auto `.txt` attachment for oversized outputs**, concurrent batch calls -> single `<anima_result>`, echo scrubbing, SPA anti-replay, draft-guard auto-send, **UI Risk Gate + JSONL Audit Log** |
 
 ---
 
@@ -53,8 +53,8 @@
 ```mermaid
 flowchart LR
     subgraph Browser["1. Browser Control Layer — Anima Bridge (100% MIT, Shadow DOM)"]
-        DOM["Site Adapters\nGemini · AI Studio · ChatGPT · Claude"]
-        UI["Shadow DOM Sidebar\nTools · Auth Cards · Risk Gate · Activity & Audit"]
+        DOM["Decoupled Site Registry (14 Sites)\nPrimary: Gemini · AI Studio (Chat + /apps)\nStandard: ChatGPT · Claude · DeepSeek · Grok · Kimi · Qwen +6"]
+        UI["Shadow DOM Drawer + Inline Chip\nTools · Auth Cards · Auto .txt Attach · Risk Gate"]
         Clients["Native WS (mcp-v1) & SSE Clients\nAuto-Enable Unseen Tools · MV3 Alarms Keepalive"]
         DOM <--> UI <--> Clients
     end
@@ -248,8 +248,9 @@ anima service install --root C:\Users\you\Projects\my-repo
 ### Connect Chrome & Start Chatting
 
 1. Verify the daemon is running (`anima doctor` or `curl http://127.0.0.1:3006/health`).
-2. Open **Google Gemini** (`gemini.google.com`) or **Google AI Studio** (`aistudio.google.com`, both Chat & `/apps` Build mode — plus secondary ChatGPT / Claude support), click the floating **Anima** pill, and click **Insert Tools** (default connection: `ws://127.0.0.1:3006/ws`).
+2. Open **Google Gemini** (`gemini.google.com`) or **Google AI Studio** (`aistudio.google.com`, both Chat & `/apps` Build mode), or any of the 12 additional decoupled Web AI sites (**ChatGPT**, **Claude**, **DeepSeek**, **Grok**, **Kimi**, **Qwen**, **Perplexity**, **Mistral**, **OpenRouter**, **T3 Chat**, **GitHub Copilot**, **Z.ai**). Click either the inline composer chip (**⚡ MCP**) or the floating **Anima** pill and click **Insert Tools** (default connection: `ws://127.0.0.1:3006/ws`).
    - Gemini & AI Studio adapters use locale-agnostic Material icon detection, strip collapsible thought/reasoning blocks, protect Monaco code editors on `/apps`, and keep active turn tracking across first-turn URL transitions (`/app` &rarr; `/app/<id>`, `/prompts/new_chat` &rarr; `/prompts/<id>`).
+   - Oversized tool outputs (`>= 12,000` chars by default) automatically attach as `.txt` files via `DataTransfer` / drop-zone injection with a concise `<anima_result_attachment>` pointer in the chat box.
    - High-risk calls (`exec_command`, `delete_file`, `forge_tool`, `unforge_tool`) pause for 1-click **Approve & Run / Deny** in the **Activity** tab by default.
    - Forged tools show their live script source code in the **Tools** tab with a 1-click **Unforge Tool** action.
 
@@ -319,7 +320,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test --offline
 cargo build --release --offline
 
-# 2. Extension security audit, type-check, unit tests (15 tests), and production bundle
+# 2. Extension security audit, type-check, unit tests (18 tests), and production bundle
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check

@@ -96,3 +96,36 @@ export function formatAuthorizedCapabilityResult(
 
   return formatToolResultBlock(grant.id, 'propose_capability', lines.join('\n'), false);
 }
+
+export type ResultDeliveryPlan =
+  | { mode: 'inline'; text: string }
+  | {
+      mode: 'attachment';
+      fileName: string;
+      fileContent: string;
+      pointerText: string;
+    };
+
+/**
+ * Decides whether a formatted `<anima_result>` payload should be inserted inline
+ * or offloaded to a `.txt` attachment to prevent bloating the web composer.
+ */
+export function prepareResultDelivery(
+  combinedMessage: string,
+  opts: { autoAttach: boolean; threshold: number; tag?: string },
+): ResultDeliveryPlan {
+  const threshold = Math.max(1000, opts.threshold || 12000);
+  if (!opts.autoAttach || combinedMessage.length < threshold) {
+    return { mode: 'inline', text: combinedMessage };
+  }
+
+  const safeTag = (opts.tag ?? String(Date.now())).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 32);
+  const fileName = `anima-result-${safeTag}.txt`;
+  const pointerText = `<anima_result_attachment file="${fileName}" chars="${combinedMessage.length}">Full tool output (${combinedMessage.length} chars) is attached as ${fileName}. Inspect the attached file for the complete results.</anima_result_attachment>`;
+  return {
+    mode: 'attachment',
+    fileName,
+    fileContent: combinedMessage,
+    pointerText,
+  };
+}
