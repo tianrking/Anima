@@ -182,7 +182,7 @@ cargo build --release
 # Initialize ~/.anima/config.toml and ~/.anima/tools/
 ./target/release/anima init --root /path/to/your/workspace
 
-# Optional: Install background autostart service (launchd on macOS / systemd --user on Linux)
+# Optional: Install background autostart service (launchd on macOS / systemd --user on Linux / Task Scheduler on Windows)
 ./target/release/anima service install --root /path/to/your/workspace
 
 # Or run directly in foreground (default: 127.0.0.1:3006)
@@ -203,8 +203,9 @@ pnpm build
 
 1. Open `chrome://extensions/` and enable **Developer mode**.
 2. Click **Load unpacked** and select `anima/extension/dist`.
-3. Open **Gemini**, **Google AI Studio**, **ChatGPT**, or **Claude**, click the floating **Anima** pill, and click **Insert Tools** (default connection: `ws://127.0.0.1:3006/ws`).
-   - High-risk calls (`exec_command`, `delete_file`) pause for 1-click **Approve & Run / Deny** in the **Activity** tab by default.
+3. Open **Google Gemini** (`gemini.google.com`) or **Google AI Studio** (`aistudio.google.com`, both Chat & `/apps` Build mode — plus secondary ChatGPT / Claude support), click the floating **Anima** pill, and click **Insert Tools** (default connection: `ws://127.0.0.1:3006/ws`).
+   - Gemini & AI Studio adapters use locale-agnostic Material icon detection, strip collapsible thought/reasoning blocks, protect Monaco code editors on `/apps`, and keep active turn tracking across first-turn URL transitions (`/app` &rarr; `/app/<id>`, `/prompts/new_chat` &rarr; `/prompts/<id>`).
+   - High-risk calls (`exec_command`, `delete_file`, `forge_tool`, `unforge_tool`) pause for 1-click **Approve & Run / Deny** in the **Activity** tab by default.
    - Forged tools show their live script source code in the **Tools** tab with a 1-click **Unforge Tool** action.
 
 ---
@@ -256,27 +257,31 @@ chmod +x ~/.anima/tools/*.py
 2. **Origin & Token Guards**: Permits only no-`Origin` CLI clients, `chrome-extension://`, `moz-extension://`, `localhost`, `127.0.0.1`, and `allowed_origins` (`403 Forbidden` otherwise). Optional `auth_token` enforces `Authorization: Bearer <token>` or `?token=<token>`.
 3. **Canonicalized Path Sandbox**: Resolves symlinks via `fs::canonicalize()` on reads and deepest-existing-ancestor canonicalization + `..` rejection on writes.
 4. **Trash-First Deletion & Root Protection**: `delete_file` routes to OS trash by default and refuses deleting configured `allowed_roots`.
-5. **Process-Group Isolation & UI Risk Gate**: Subprocesses run in isolated Unix process groups (`SIGKILL` on timeout), and `Anima Bridge` gates `exec_command` / `delete_file` / `forge_tool` / `unforge_tool` for interactive approval by default.
+5. **Process-Tree Isolation & UI Risk Gate**: Timed-out subprocesses terminate cleanly across platforms (Unix `setpgid` + `kill(-pid, SIGKILL)`; Windows `taskkill /T /F`), and `Anima Bridge` gates `exec_command` / `delete_file` / `forge_tool` / `unforge_tool` for interactive approval by default.
 6. **Two-Phase Capability Grants & JSONL Audit Log**: Chat-proposed expansions (`add_root`, `mount_upstream`, `unmount_upstream`, `forge_tool`) stay inert with a 10-minute TTL until approved in the sidebar UI; every tool invocation and grant transition is recorded to `~/.anima/logs/audit.jsonl` (queryable via `GET /api/audit` or `anima logs`).
 
 ---
 
 ## Verification
 
+Every commit runs on a 3-OS GitHub Actions CI matrix (**Ubuntu · macOS · Windows** covering `cargo fmt --check`, `cargo clippy -D warnings`, Rust tests, extension audit/tests/build, and full cross-stack E2E):
+
 ```bash
-# 1. Rust unit & integration tests (13 tests) + release build
+# 1. Rust formatting, Clippy, unit & integration tests (14 tests) + release build
 cd anima/daemon
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 cargo test --offline
 cargo build --release --offline
 
-# 2. Extension security audit, type-check, unit tests (11 tests), and production bundle
+# 2. Extension security audit, type-check, unit tests (15 tests), and production bundle
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
 pnpm test
 pnpm build
 
-# 3. Cross-stack live E2E verification (WS + SSE + Upstream + BM25 + Tool Forge + Grants + Audit)
+# 3. Cross-stack live E2E verification (macOS / Linux / Windows)
 cd ..
 node scripts/verify-e2e.mjs
 ```

@@ -89,14 +89,20 @@ impl McpDispatcher {
         let req: JsonRpcRequest = match serde_json::from_str(raw) {
             Ok(r) => r,
             Err(err) => {
-                let resp = JsonRpcResponse::err(Value::Null, -32700, format!("Parse error: {err}"), None);
+                let resp =
+                    JsonRpcResponse::err(Value::Null, -32700, format!("Parse error: {err}"), None);
                 return serde_json::to_string(&resp).ok();
             }
         };
 
         if req.jsonrpc.as_deref() != Some("2.0") {
             if let Some(id) = req.id {
-                let resp = JsonRpcResponse::err(id, -32600, "Invalid Request: jsonrpc must be '2.0'", None);
+                let resp = JsonRpcResponse::err(
+                    id,
+                    -32600,
+                    "Invalid Request: jsonrpc must be '2.0'",
+                    None,
+                );
                 return serde_json::to_string(&resp).ok();
             }
             return None;
@@ -153,7 +159,12 @@ impl McpDispatcher {
                     return JsonRpcResponse::err(id, -32602, "Missing params for tools/call", None);
                 };
                 let Some(tool_name) = params_val.get("name").and_then(|v| v.as_str()) else {
-                    return JsonRpcResponse::err(id, -32602, "Missing 'name' in tools/call params", None);
+                    return JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        "Missing 'name' in tools/call params",
+                        None,
+                    );
                 };
                 if self.ctx.registry.lookup(tool_name).is_none() {
                     return JsonRpcResponse::err(
@@ -192,7 +203,10 @@ impl McpDispatcher {
                     ),
                     Err(err) => {
                         let msg = err.to_string();
-                        if msg.contains("invalid") || msg.contains("missing") || msg.contains("escapes") {
+                        if msg.contains("invalid")
+                            || msg.contains("missing")
+                            || msg.contains("escapes")
+                        {
                             JsonRpcResponse::err(id, -32602, msg, None)
                         } else {
                             JsonRpcResponse::ok(

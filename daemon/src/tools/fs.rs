@@ -113,7 +113,8 @@ struct ReadFileArgs {
 }
 
 pub async fn read_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-    let params: ReadFileArgs = serde_json::from_value(args).context("invalid read_file arguments")?;
+    let params: ReadFileArgs =
+        serde_json::from_value(args).context("invalid read_file arguments")?;
     let resolved = ctx.resolve_existing(&params.path)?;
     if !resolved.is_file() {
         return Ok(ToolOutput::err(format!(
@@ -122,8 +123,8 @@ pub async fn read_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         )));
     }
 
-    let bytes = fs::read(&resolved)
-        .with_context(|| format!("failed to read {}", resolved.display()))?;
+    let bytes =
+        fs::read(&resolved).with_context(|| format!("failed to read {}", resolved.display()))?;
 
     if bytes.iter().take(8192).any(|&b| b == 0) {
         return Ok(ToolOutput::err(format!(
@@ -190,13 +191,17 @@ fn default_true() -> bool {
 }
 
 pub async fn write_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-    let params: WriteFileArgs = serde_json::from_value(args).context("invalid write_file arguments")?;
+    let params: WriteFileArgs =
+        serde_json::from_value(args).context("invalid write_file arguments")?;
     let resolved = ctx.resolve_for_write(&params.path)?;
 
     if !params.create_dirs {
         if let Some(parent) = resolved.parent() {
             if !parent.exists() {
-                bail!("parent directory does not exist and create_dirs=false: {}", parent.display());
+                bail!(
+                    "parent directory does not exist and create_dirs=false: {}",
+                    parent.display()
+                );
             }
         }
     }
@@ -225,7 +230,8 @@ struct EditFileArgs {
 }
 
 pub async fn edit_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-    let params: EditFileArgs = serde_json::from_value(args).context("invalid edit_file arguments")?;
+    let params: EditFileArgs =
+        serde_json::from_value(args).context("invalid edit_file arguments")?;
     let resolved = ctx.resolve_existing(&params.path)?;
     if !resolved.is_file() {
         return Ok(ToolOutput::err(format!(
@@ -414,7 +420,11 @@ pub async fn list_dir(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     }
 
     match sort_by {
-        "size" => items.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.rel_path.cmp(&b.rel_path))),
+        "size" => items.sort_by(|a, b| {
+            b.size
+                .cmp(&a.size)
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        }),
         "modified" => items.sort_by(|a, b| {
             b.modified_secs
                 .cmp(&a.modified_secs)
@@ -442,7 +452,11 @@ pub async fn list_dir(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         if item.is_dir {
             out.push_str(&format!("  [dir]  {}/\n", item.rel_path));
         } else {
-            out.push_str(&format!("  {:>9}  {}\n", format_bytes(item.size), item.rel_path));
+            out.push_str(&format!(
+                "  {:>9}  {}\n",
+                format_bytes(item.size),
+                item.rel_path
+            ));
         }
     }
     Ok(ToolOutput::ok(out))
@@ -467,10 +481,13 @@ struct MoveFileArgs {
 }
 
 pub async fn move_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-    let params: MoveFileArgs = serde_json::from_value(args).context("invalid move_file arguments")?;
+    let params: MoveFileArgs =
+        serde_json::from_value(args).context("invalid move_file arguments")?;
     let src = ctx.resolve_existing(&params.source)?;
     if ctx.is_root_dir(&src) {
-        return Ok(ToolOutput::err("refusing to move an allowed_root directory"));
+        return Ok(ToolOutput::err(
+            "refusing to move an allowed_root directory",
+        ));
     }
     let dst = ctx.resolve_for_write(&params.destination)?;
 
@@ -488,13 +505,16 @@ pub async fn move_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         // Fallback for cross-device moves of regular files
         if src.is_file() {
             fs::copy(&src, &dst).with_context(|| {
-                format!("failed to copy {} -> {} ({err})", src.display(), dst.display())
+                format!(
+                    "failed to copy {} -> {} ({err})",
+                    src.display(),
+                    dst.display()
+                )
             })?;
             fs::remove_file(&src)?;
         } else {
-            return Err(err).with_context(|| {
-                format!("failed to move {} -> {}", src.display(), dst.display())
-            });
+            return Err(err)
+                .with_context(|| format!("failed to move {} -> {}", src.display(), dst.display()));
         }
     }
 
@@ -513,7 +533,8 @@ struct DeleteFileArgs {
 }
 
 pub async fn delete_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-    let params: DeleteFileArgs = serde_json::from_value(args).context("invalid delete_file arguments")?;
+    let params: DeleteFileArgs =
+        serde_json::from_value(args).context("invalid delete_file arguments")?;
     let resolved = ctx.resolve_existing(&params.path)?;
 
     if ctx.is_root_dir(&resolved) {
@@ -530,11 +551,16 @@ pub async fn delete_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
             ));
         }
         if resolved.is_dir() {
-            fs::remove_dir_all(&resolved)
-                .with_context(|| format!("failed to permanently remove directory {}", resolved.display()))?;
+            fs::remove_dir_all(&resolved).with_context(|| {
+                format!(
+                    "failed to permanently remove directory {}",
+                    resolved.display()
+                )
+            })?;
         } else {
-            fs::remove_file(&resolved)
-                .with_context(|| format!("failed to permanently remove file {}", resolved.display()))?;
+            fs::remove_file(&resolved).with_context(|| {
+                format!("failed to permanently remove file {}", resolved.display())
+            })?;
         }
         return Ok(ToolOutput::ok(format!(
             "Permanently deleted {}",

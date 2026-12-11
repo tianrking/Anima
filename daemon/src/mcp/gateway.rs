@@ -110,7 +110,10 @@ fn check_security(
 ) -> Result<(), (StatusCode, &'static str)> {
     let (allowed_origins, expected_token) = {
         let cfg = state.config.read().unwrap();
-        (cfg.server.allowed_origins.clone(), cfg.server.auth_token.trim().to_string())
+        (
+            cfg.server.allowed_origins.clone(),
+            cfg.server.auth_token.trim().to_string(),
+        )
     };
 
     if let Some(origin_val) = headers.get(header::ORIGIN) {
@@ -143,11 +146,7 @@ pub fn build_router(state: GatewayState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-        .allow_headers([
-            header::CONTENT_TYPE,
-            header::AUTHORIZATION,
-            header::ACCEPT,
-        ]);
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION, header::ACCEPT]);
 
     Router::new()
         .route("/health", get(health_handler))
@@ -531,7 +530,9 @@ async fn sse_handler(
     let stream = futures::stream::unfold(initial, |mut st| async move {
         if !st.sent_endpoint {
             st.sent_endpoint = true;
-            let evt = Event::default().event("endpoint").data(st.endpoint_uri.clone());
+            let evt = Event::default()
+                .event("endpoint")
+                .data(st.endpoint_uri.clone());
             return Some((Ok::<Event, Infallible>(evt), st));
         }
 
@@ -575,7 +576,11 @@ async fn sse_handler(
     });
 
     Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keepalive"))
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keepalive"),
+        )
         .into_response()
 }
 

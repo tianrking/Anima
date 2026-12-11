@@ -182,7 +182,7 @@ cargo build --release
 # 初始化 ~/.anima/config.toml 與 ~/.anima/tools/
 ./target/release/anima init --root /path/to/your/workspace
 
-# 可選：安裝系統開機常駐背景服務（macOS launchd / Linux systemd --user）
+# 可選：安裝系統開機常駐背景服務（macOS launchd / Linux systemd --user / Windows 工作排程器）
 ./target/release/anima service install --root /path/to/your/workspace
 
 # 或於前景直接啟動（預設監聽 127.0.0.1:3006）
@@ -203,8 +203,9 @@ pnpm build
 
 1. 在 Chrome 開啟 `chrome://extensions/` 並打開 **開發人員模式**。
 2. 點擊 **載入未封裝項目**，選擇 `anima/extension/dist`。
-3. 開啟 **Gemini**、**Google AI Studio**、**ChatGPT** 或 **Claude**，點擊右下角 **Anima** 懸浮鈕並點擊 **Insert Tools**（預設連線 `ws://127.0.0.1:3006/ws`）。
-   - 高危指令（`exec_command`、`delete_file`）預設在 **Activity** 分頁暫停等待 **Approve & Run / Deny** 人工審批。
+3. 開啟 **Google Gemini**（`gemini.google.com`）或 **Google AI Studio**（`aistudio.google.com`，同時支援對話模式與 `/apps` Build 模式；亦支援 ChatGPT / Claude），點擊右下角 **Anima** 懸浮鈕並點擊 **Insert Tools**（預設連線 `ws://127.0.0.1:3006/ws`）。
+   - Gemini 與 AI Studio 適配層內建跨語系 Material 圖示識別、思考區塊（Thinking / Thought）過濾、`/apps` 右側 Monaco 編輯器防誤寫保護，以及首輪 URL 遷移（`/app` &rarr; `/app/<id>`、`/prompts/new_chat` &rarr; `/prompts/<id>`）對話狀態無縫延續。
+   - 高危指令（`exec_command`、`delete_file`、`forge_tool`、`unforge_tool`）預設在 **Activity** 分頁暫停等待 **Approve & Run / Deny** 人工審批。
    - 動態鍛造工具支援在 **Tools** 分頁直接展開腳本原始碼並一鍵 **Unforge Tool**。
 
 ---
@@ -256,27 +257,31 @@ chmod +x ~/.anima/tools/*.py
 2. **Origin 與 Token 守衛**：僅放行無 `Origin` 的 CLI 用戶端、`chrome-extension://`、`moz-extension://`、`localhost`、`127.0.0.1` 與自訂 `allowed_origins`（否則回傳 `403`）；可選設定 `auth_token` 強制 Bearer / `?token=` 驗證。
 3. **符號連結規範化沙箱**：讀取皆經 `fs::canonicalize()`，寫入回溯至最深層已存在父目錄並拒絕 `..`。
 4. **預設資源回收桶與根目錄保護**：`delete_file` 預設送至原生資源回收桶，並永遠禁止刪除 `allowed_roots`。
-5. **行程群組隔離與 UI 風控閘門**：子行程運行於獨立 Unix 行程群組（超時以 `SIGKILL` 整組清理），且擴充功能預設攔截 `exec_command` / `delete_file` / `forge_tool` / `unforge_tool` 等待確認。
+5. **跨平台行程樹隔離與 UI 風控閘門**：超時子行程跨平台清理完整行程樹（Unix `setpgid` + `kill(-pid, SIGKILL)`；Windows `taskkill /T /F`），且擴充功能預設攔截 `exec_command` / `delete_file` / `forge_tool` / `unforge_tool` 等待確認。
 6. **兩階段能力授權與 JSONL 審計日誌**：對話中提出的擴展請求（`add_root`、`mount_upstream`、`unmount_upstream`、`forge_tool`）在獲得側邊欄授權前不會生效（10 分鐘逾時）；所有工具呼叫與授權異動皆寫入 `~/.anima/logs/audit.jsonl`（可經 `GET /api/audit` 或 `anima logs` 檢視）。
 
 ---
 
 ## 驗證與測試
 
+每次提交皆於 GitHub Actions **Ubuntu · macOS · Windows** 三系統矩陣自動化驗證（涵蓋 `cargo fmt --check`、`cargo clippy -D warnings`、Rust 測試、擴充功能審計／測試／建置與全鏈路 E2E）：
+
 ```bash
-# 1. Rust 單元測試與整合測試（13 項測試）+ Release 建置
+# 1. Rust 格式、Clippy 嚴格檢查、單元與整合測試（14 項測試）+ Release 建置
 cd anima/daemon
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 cargo test --offline
 cargo build --release --offline
 
-# 2. 瀏覽器擴充功能安全審計、型別檢查、單元測試（11 項測試）與建置
+# 2. 瀏覽器擴充功能安全審計、型別檢查、單元測試（15 項測試）與建置
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
 pnpm test
 pnpm build
 
-# 3. 跨端全鏈路 E2E 驗證（WS + SSE + 外部 MCP + BM25 + Tool Forge + 能力授權 + 審計日誌）
+# 3. 跨平台全鏈路 E2E 驗證（macOS / Linux / Windows）
 cd ..
 node scripts/verify-e2e.mjs
 ```

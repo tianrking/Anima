@@ -36,7 +36,14 @@ impl AuditLogger {
         let mut initial = VecDeque::with_capacity(MAX_IN_MEMORY_ENTRIES);
 
         if let Ok(raw) = fs::read_to_string(&file_path) {
-            for line in raw.lines().rev().take(MAX_IN_MEMORY_ENTRIES).collect::<Vec<_>>().into_iter().rev() {
+            for line in raw
+                .lines()
+                .rev()
+                .take(MAX_IN_MEMORY_ENTRIES)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
                 if let Ok(entry) = serde_json::from_str::<AuditEntry>(line) {
                     initial.push_back(entry);
                 }

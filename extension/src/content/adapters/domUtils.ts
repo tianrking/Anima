@@ -1,0 +1,180 @@
+export function readEditor(el: Element | null): string {
+  if (!el) return '';
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+    return el.value;
+  }
+  return (el as HTMLElement).innerText ?? el.textContent ?? '';
+}
+
+function placeCaretAtEnd(el: HTMLElement): void {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/**
+ * Writes text into `<textarea>` / `<input>` or Quill / ProseMirror rich-text editors
+ * while preserving newlines and triggering framework input listeners.
+ */
+export function writeEditor(el: Element | null, text: string): boolean {
+  if (!el) return false;
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+    const prev = el.value;
+    const next = prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text;
+    el.focus();
+    const proto =
+      el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    setter?.call(el, next);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  const htmlEl = el as HTMLElement;
+  htmlEl.focus();
+  placeCaretAtEnd(htmlEl);
+  const hasExisting = htmlEl.innerText.trim().length > 0;
+  const payload = hasExisting ? `\n\n${text}` : text;
+
+  let inserted = false;
+  try {
+    inserted = document.execCommand('insertText', false, payload);
+  } catch {
+    inserted = false;
+  }
+
+  if (!inserted || !htmlEl.innerText.includes(text.slice(0, Math.min(text.length, 24)))) {
+    const lines = payload.split('\n');
+    for (const line of lines) {
+      const p = document.createElement('p');
+      if (line.length === 0) {
+        p.appendChild(document.createElement('br'));
+      } else {
+        p.textContent = line;
+      }
+      htmlEl.appendChild(p);
+    }
+    htmlEl.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: payload }),
+    );
+  }
+  return true;
+}
+
+export function isElementVisible(el: Element | null): boolean {
+  if (!el || !(el as HTMLElement).isConnected) return false;
+  if ((el as HTMLElement).hidden || el.closest('[hidden]')) return false;
+  const style = window.getComputedStyle(el);
+  return style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse';
+}
+
+export function isButtonEnabled(btn: HTMLButtonElement | null): boolean {
+  if (!btn || !isElementVisible(btn)) return false;
+  if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+  if (btn.classList.contains('disabled') || btn.classList.contains('mat-mdc-button-disabled')) {
+    return false;
+  }
+  return true;
+}
+
+const ICON_ELEMENT_SELECTOR = [
+  'mat-icon',
+  '.mat-icon',
+  '.material-icons',
+  '.material-symbols-outlined',
+  '.material-symbols-rounded',
+  '.google-symbols',
+  '[fonticon]',
+  '[data-mat-icon-name]',
+  '[svgicon]',
+].join(', ');
+
+const ICON_TOKEN_RE = /^[a-z0-9_ -]{1,40}$/i;
+
+export function extractMaterialIconName(btn: Element): string | null {
+  const ownFontIcon =
+    btn.getAttribute('fonticon') ??
+    btn.getAttribute('data-mat-icon-name') ??
+    btn.getAttribute('svgicon');
+  if (ownFontIcon && ICON_TOKEN_RE.test(ownFontIcon.trim())) {
+    return ownFontIcon.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  }
+
+  const iconEl = btn.querySelector(ICON_ELEMENT_SELECTOR);
+  if (!iconEl) return null;
+  const attrIcon =
+    iconEl.getAttribute('fonticon') ??
+    iconEl.getAttribute('data-mat-icon-name') ??
+    iconEl.getAttribute('svgicon');
+  const raw = attrIcon ?? iconEl.textContent ?? '';
+  const trimmed = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return trimmed && ICON_TOKEN_RE.test(trimmed) ? trimmed : null;
+}
+
+const THOUGHT_BLOCK_SELECTOR = [
+  'model-thought',
+  'ms-thought-chunk',
+  '.thought-container',
+  '.thinking-block',
+  'mat-expansion-panel.thought-panel',
+  '[data-test-id*="thought" i]',
+  '[data-testid*="thought" i]',
+].join(', ');
+
+/**
+ * Extracts visible assistant message text while stripping collapsible thought/reasoning
+ * panels so draft `<anima_call>` examples inside internal thoughts are never executed.
+ */
+export function readTextExcludingThoughts(node: Element): string {
+  const hasThoughtChild =
+    typeof (node as HTMLElement).querySelector === 'function' &&
+    Boolean(node.querySelector(THOUGHT_BLOCK_SELECTOR));
+
+  if (!hasThoughtChild) {
+    return (node as HTMLElement).innerText || node.textContent || '';
+  }
+
+  const clone = node.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll(THOUGHT_BLOCK_SELECTOR).forEach(el => el.remove());
+  return clone.innerText || clone.textContent || '';
+}
+
+export async function pollUntil(
+  attempt: () => boolean,
+  timeoutMs = 2500,
+  intervalMs = 100,
+): Promise<boolean> {
+  if (attempt()) return true;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
+    if (attempt()) return true;
+  }
+  return false;
+}
+
+export function dispatchCtrlOrMetaEnter(el: Element | null): boolean {
+  if (!el) return false;
+  (el as HTMLElement).focus?.();
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
+  const init: KeyboardEventInit = {
+    key: 'Enter',
+    code: 'Enter',
+    keyCode: 13,
+    which: 13,
+    bubbles: true,
+    cancelable: true,
+    ctrlKey: !isMac,
+    metaKey: isMac,
+  };
+  el.dispatchEvent(new KeyboardEvent('keydown', init));
+  el.dispatchEvent(new KeyboardEvent('keyup', init));
+  return true;
+}

@@ -27,10 +27,7 @@ pub struct UpstreamClient {
 }
 
 impl UpstreamClient {
-    pub async fn spawn_and_init(
-        cfg: &UpstreamConfig,
-        registry: ToolRegistry,
-    ) -> Result<Arc<Self>> {
+    pub async fn spawn_and_init(cfg: &UpstreamConfig, registry: ToolRegistry) -> Result<Arc<Self>> {
         let mut cmd = Command::new(&cfg.command);
         cmd.args(&cfg.args)
             .stdin(Stdio::piped())
@@ -90,7 +87,11 @@ impl UpstreamClient {
                     continue;
                 }
                 let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                    tracing::debug!("[upstream:{}] non-JSON stdout: {}", upstream_name_read, trimmed);
+                    tracing::debug!(
+                        "[upstream:{}] non-JSON stdout: {}",
+                        upstream_name_read,
+                        trimmed
+                    );
                     continue;
                 };
                 if let Some(id_num) = val.get("id").and_then(|v| v.as_u64()) {
@@ -135,9 +136,7 @@ impl UpstreamClient {
             )
             .await?;
 
-        client
-            .notify("notifications/initialized", None)
-            .await?;
+        client.notify("notifications/initialized", None).await?;
 
         client.sync_tools(&registry).await?;
 
@@ -268,14 +267,22 @@ impl UpstreamClient {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
 
-        if self.write_tx.send(serde_json::to_string(&msg)?).await.is_err() {
+        if self
+            .write_tx
+            .send(serde_json::to_string(&msg)?)
+            .await
+            .is_err()
+        {
             self.pending.lock().await.remove(&id);
             bail!("upstream '{}' stdin closed", self.name);
         }
 
         let response = match tokio::time::timeout(self.timeout, rx).await {
             Ok(Ok(val)) => val,
-            Ok(Err(_)) => bail!("upstream '{}' closed connection before replying to {method}", self.name),
+            Ok(Err(_)) => bail!(
+                "upstream '{}' closed connection before replying to {method}",
+                self.name
+            ),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
                 bail!(
@@ -376,7 +383,7 @@ impl UpstreamManager {
             guard.get(upstream_name).cloned()
         };
         let Some(client) = client else {
-            bail!("upstream MCP '{}' is not connected", upstream_name);
+            bail!("upstream MCP '{upstream_name}' is not connected");
         };
         client.call_tool(original_name, arguments).await
     }

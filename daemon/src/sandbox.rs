@@ -26,7 +26,10 @@ impl PathSandbox {
                     }
                 }
                 Ok(_) => {
-                    tracing::warn!("allowed_root is not a directory, skipping: {}", expanded.display());
+                    tracing::warn!(
+                        "allowed_root is not a directory, skipping: {}",
+                        expanded.display()
+                    );
                 }
                 Err(err) => {
                     tracing::warn!(
@@ -70,10 +73,9 @@ impl PathSandbox {
     }
 
     pub fn primary_root(&self) -> Result<&Path> {
-        self.roots
-            .first()
-            .map(|p| p.as_path())
-            .ok_or_else(|| anyhow::anyhow!("no valid allowed_roots configured in security.allowed_roots"))
+        self.roots.first().map(|p| p.as_path()).ok_or_else(|| {
+            anyhow::anyhow!("no valid allowed_roots configured in security.allowed_roots")
+        })
     }
 
     fn prepare_candidate(&self, raw: &str) -> Result<PathBuf> {
@@ -109,8 +111,12 @@ impl PathSandbox {
     /// and verify it lies inside one of `allowed_roots`.
     pub fn resolve_existing(&self, raw: &str) -> Result<PathBuf> {
         let candidate = self.prepare_candidate(raw)?;
-        let canonical = fs::canonicalize(&candidate)
-            .with_context(|| format!("path does not exist or is inaccessible: {}", candidate.display()))?;
+        let canonical = fs::canonicalize(&candidate).with_context(|| {
+            format!(
+                "path does not exist or is inaccessible: {}",
+                candidate.display()
+            )
+        })?;
         self.verify_within_roots(&canonical)?;
         Ok(canonical)
     }
@@ -164,7 +170,10 @@ impl PathSandbox {
                 tail_parts.push(file_name.to_os_string());
             }
             let Some(parent) = cursor.parent() else {
-                bail!("cannot find existing ancestor for path '{}'", candidate.display());
+                bail!(
+                    "cannot find existing ancestor for path '{}'",
+                    candidate.display()
+                );
             };
             cursor = parent;
         }

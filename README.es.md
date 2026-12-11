@@ -182,7 +182,7 @@ cargo build --release
 # Inicializar ~/.anima/config.toml y ~/.anima/tools/
 ./target/release/anima init --root /ruta/a/tu/proyecto
 
-# Opcional: instalar servicio de arranque automático (launchd en macOS / systemd --user en Linux)
+# Opcional: instalar servicio de arranque automático (launchd en macOS / systemd --user en Linux / Programador de Tareas en Windows)
 ./target/release/anima service install --root /ruta/a/tu/proyecto
 
 # O ejecutar en primer plano (por defecto: 127.0.0.1:3006)
@@ -203,8 +203,9 @@ pnpm build
 
 1. Abre `chrome://extensions/` y activa el **Modo de desarrollador**.
 2. Haz clic en **Cargar descomprimida** y selecciona `anima/extension/dist`.
-3. Abre **Gemini**, **Google AI Studio**, **ChatGPT** o **Claude**, pulsa el botón flotante **Anima** y haz clic en **Insert Tools** (conexión predeterminada: `ws://127.0.0.1:3006/ws`).
-   - Las llamadas de alto riesgo (`exec_command`, `delete_file`) esperan confirmación **Approve & Run / Deny** en la pestaña **Activity** por defecto.
+3. Abre **Google Gemini** (`gemini.google.com`) o **Google AI Studio** (`aistudio.google.com`, modo Chat y Build `/apps`; además de soporte secundario para ChatGPT / Claude), pulsa el botón flotante **Anima** y haz clic en **Insert Tools** (conexión predeterminada: `ws://127.0.0.1:3006/ws`).
+   - Los adaptadores de Gemini y AI Studio usan detección agnóstica de idioma mediante iconos Material, filtran bloques de pensamiento (`thought`), protegen el editor Monaco en `/apps` y preservan el seguimiento al migrar la URL del primer turno (`/app` &rarr; `/app/<id>`, `/prompts/new_chat` &rarr; `/prompts/<id>`).
+   - Las llamadas de alto riesgo (`exec_command`, `delete_file`, `forge_tool`, `unforge_tool`) esperan confirmación **Approve & Run / Deny** en la pestaña **Activity** por defecto.
    - Las herramientas forjadas muestran su código fuente en **Tools** con un botón **Unforge Tool**.
 
 ---
@@ -256,27 +257,31 @@ chmod +x ~/.anima/tools/*.py
 2. **Guardias de Origin y Token**: Solo admite clientes CLI sin `Origin`, `chrome-extension://`, `moz-extension://`, `localhost`, `127.0.0.1` y `allowed_origins` (`403 Forbidden` en otro caso). Con `auth_token` exige `Authorization: Bearer <token>` o `?token=<token>`.
 3. **Sandbox de Rutas Canonizado**: Resuelve enlaces simbólicos mediante `fs::canonicalize()` en lecturas y valida el ancestro existente más profundo rechazando `..` en escrituras.
 4. **Papelera por Defecto y Protección de Raíces**: `delete_file` envía a la papelera por defecto y bloquea siempre el borrado de `allowed_roots`.
-5. **Aislamiento por Grupo de Procesos y Guardia en UI**: Los subprocesos corren en grupos Unix aislados (`SIGKILL` en timeouts) y `Anima Bridge` solicita aprobación interactiva para `exec_command` / `delete_file` / `forge_tool` / `unforge_tool`.
+5. **Aislamiento de Árbol de Procesos y Guardia en UI**: Los subprocesos con timeout limpian todo su árbol de procesos en cualquier SO (`setpgid` + `kill(-pid, SIGKILL)` en Unix; `taskkill /T /F` en Windows) y `Anima Bridge` solicita aprobación interactiva para `exec_command` / `delete_file` / `forge_tool` / `unforge_tool`.
 6. **Concesiones Bifásicas y Registro JSONL de Auditoría**: Las solicitudes propuestas desde el chat (`add_root`, `mount_upstream`, `unmount_upstream`, `forge_tool`) permanecen inactivas (TTL de 10 min) hasta aprobarse en la barra lateral; cada llamada y concesión se registra en `~/.anima/logs/audit.jsonl` (consultable vía `GET /api/audit` o `anima logs`).
 
 ---
 
 ## Verificación
 
+Cada commit se valida en GitHub Actions sobre **Ubuntu · macOS · Windows** (`cargo fmt --check`, `cargo clippy -D warnings`, pruebas Rust, auditoría/pruebas/build de extensión y E2E multiplataforma):
+
 ```bash
-# 1. Pruebas unitarias y de integración en Rust (13 pruebas) + binario release
+# 1. Formato, Clippy, pruebas unitarias y de integración en Rust (14 pruebas) + release
 cd anima/daemon
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 cargo test --offline
 cargo build --release --offline
 
-# 2. Auditoría de seguridad, tipos, pruebas unitarias (11 pruebas) y build de la extensión
+# 2. Auditoría de seguridad, tipos, pruebas unitarias (15 pruebas) y build de la extensión
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
 pnpm test
 pnpm build
 
-# 3. Verificación E2E completa (WS + SSE + Upstream + BM25 + Tool Forge + Grants + Auditoría)
+# 3. Verificación E2E completa multiplataforma (macOS / Linux / Windows)
 cd ..
 node scripts/verify-e2e.mjs
 ```

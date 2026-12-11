@@ -1,19 +1,40 @@
-use futures::{SinkExt, StreamExt};
 use anima::build_runtime;
 use anima::config::{init_home, load_from_file, tools_dir_path, AnimaConfig, UpstreamConfig};
 use anima::tools::{dispatch_tool_call, ToolContext};
 use anima::util::atomic_write;
+use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::fs;
 use std::time::Duration;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message as WsMessage};
+use tokio_tungstenite::tungstenite::{
+    client::IntoClientRequest, http::HeaderValue, Message as WsMessage,
+};
 
 fn make_ctx(home: &std::path::Path, root: &std::path::Path, mut cfg: AnimaConfig) -> ToolContext {
     cfg.security.allowed_roots = vec![root.to_string_lossy().to_string()];
     let rt = build_runtime(home, cfg, false).unwrap();
     rt.ctx
+}
+
+fn test_python_bin() -> &'static str {
+    static PY_BIN: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    PY_BIN.get_or_init(|| {
+        for candidate in ["python3", "python"] {
+            if std::process::Command::new(candidate)
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                return candidate;
+            }
+        }
+        "python3"
+    })
 }
 
 #[tokio::test]
@@ -37,10 +58,15 @@ async fn sandbox_blocks_traversal_and_symlink_escape() {
     let ctx = make_ctx(home.path(), root.path(), AnimaConfig::default());
 
     // 1. ../ traversal on read
-    let traversal = format!("../{}/secret.txt", outside.path().file_name().unwrap().to_str().unwrap());
-    assert!(dispatch_tool_call(&ctx, "read_file", json!({ "path": traversal }))
-        .await
-        .is_err());
+    let traversal = format!(
+        "../{}/secret.txt",
+        outside.path().file_name().unwrap().to_str().unwrap()
+    );
+    assert!(
+        dispatch_tool_call(&ctx, "read_file", json!({ "path": traversal }))
+            .await
+            .is_err()
+    );
 
     // 2. ../ traversal on write
     assert!(dispatch_tool_call(
@@ -54,9 +80,11 @@ async fn sandbox_blocks_traversal_and_symlink_escape() {
     // 3. Symlink escape on read and write
     #[cfg(unix)]
     {
-        assert!(dispatch_tool_call(&ctx, "read_file", json!({ "path": "escape_link.txt" }))
-            .await
-            .is_err());
+        assert!(
+            dispatch_tool_call(&ctx, "read_file", json!({ "path": "escape_link.txt" }))
+                .await
+                .is_err()
+        );
         assert!(dispatch_tool_call(
             &ctx,
             "write_file",
@@ -211,13 +239,11 @@ async fn exec_command_guard_timeout_and_truncation() {
     let ctx = make_ctx(home.path(), root.path(), cfg);
 
     // Blocked dangerous command
-    assert!(dispatch_tool_call(
-        &ctx,
-        "exec_command",
-        json!({ "command": "rm -rf /" })
-    )
-    .await
-    .is_err());
+    assert!(
+        dispatch_tool_call(&ctx, "exec_command", json!({ "command": "rm -rf /" }))
+            .await
+            .is_err()
+    );
 
     // Normal command with stdout & stderr
     let ok = dispatch_tool_call(
@@ -233,22 +259,24 @@ async fn exec_command_guard_timeout_and_truncation() {
     assert!(ok.text.contains("err_ok"));
 
     // Large output truncated cleanly
+    let py = test_python_bin();
     let big = dispatch_tool_call(
         &ctx,
         "exec_command",
-        json!({ "command": "python3 -c \"print('A' * 2000)\"" }),
+        json!({ "command": py, "args": ["-c", "print('A' * 2000)"] }),
     )
     .await
     .unwrap();
     assert!(!big.is_error);
     assert!(big.text.contains("truncated"));
 
-    // Timeout kills process group
+    // Timeout kills process group / tree
     let to = dispatch_tool_call(
         &ctx,
         "exec_command",
         json!({
-            "command": "sleep 5",
+            "command": py,
+            "args": ["-c", "import time; time.sleep(5)"],
             "timeout_ms": 200
         }),
     )
@@ -297,9 +325,7 @@ async fn forge_tool_execute_and_preserve_on_invalid_reload() {
     let manifest_path = ctx.tools_dir.join("sum_pair.toml");
     atomic_write(&manifest_path, b"this is not valid = [ toml").unwrap();
     let allowed_rts = ctx.config.read().unwrap().forge.allowed_runtimes.clone();
-    let summary = ctx
-        .registry
-        .reload_from_dir(&ctx.tools_dir, &allowed_rts);
+    let summary = ctx.registry.reload_from_dir(&ctx.tools_dir, &allowed_rts);
     assert!(!summary.errors.is_empty());
     assert!(ctx.registry.lookup("sum_pair").is_some());
 
@@ -332,14 +358,14 @@ async fn websocket_mcp_handshake_forge_and_live_list_changed() {
     });
 
     let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
-    req.headers_mut().insert(
-        "Sec-WebSocket-Protocol",
-        HeaderValue::from_static("mcp-v1"),
-    );
+    req.headers_mut()
+        .insert("Sec-WebSocket-Protocol", HeaderValue::from_static("mcp-v1"));
 
     let (mut ws, resp) = tokio_tungstenite::connect_async(req).await.unwrap();
     assert_eq!(
-        resp.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()),
+        resp.headers()
+            .get("sec-websocket-protocol")
+            .and_then(|v| v.to_str().ok()),
         Some("mcp-v1")
     );
 
@@ -359,7 +385,10 @@ async fn websocket_mcp_handshake_forge_and_live_list_changed() {
     let init_msg = ws.next().await.unwrap().unwrap();
     let init_json: Value = serde_json::from_str(init_msg.to_text().unwrap()).unwrap();
     assert_eq!(init_json["id"], 1);
-    assert_eq!(init_json["result"]["capabilities"]["tools"]["listChanged"], true);
+    assert_eq!(
+        init_json["result"]["capabilities"]["tools"]["listChanged"],
+        true
+    );
 
     // forge_tool via WS
     ws.send(WsMessage::Text(
@@ -390,7 +419,9 @@ async fn websocket_mcp_handshake_forge_and_live_list_changed() {
         if let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
             if let Ok(text) = msg.to_text() {
                 let v: Value = serde_json::from_str(text).unwrap();
-                if v.get("method").and_then(|m| m.as_str()) == Some("notifications/tools/list_changed") {
+                if v.get("method").and_then(|m| m.as_str())
+                    == Some("notifications/tools/list_changed")
+                {
                     saw_list_changed = true;
                 }
                 if v.get("id") == Some(&json!(2)) {
@@ -400,7 +431,10 @@ async fn websocket_mcp_handshake_forge_and_live_list_changed() {
             }
         }
     }
-    assert!(saw_list_changed, "expected WS notifications/tools/list_changed push");
+    assert!(
+        saw_list_changed,
+        "expected WS notifications/tools/list_changed push"
+    );
     assert!(saw_call_reply, "expected WS tools/call reply");
 
     server_task.abort();
@@ -477,16 +511,16 @@ async fn sse_watcher_hot_reload_and_security_guards() {
     // Drop a new tool directly onto disk -> OS file watcher debounce -> SSE push!
     let tools_dir = tools_dir_path(home.path());
     atomic_write(
-        &tools_dir.join("disk_hello.sh"),
-        b"#!/bin/sh\necho '{\"hello\":\"watcher\"}'\n",
+        &tools_dir.join("disk_hello.py"),
+        b"print('{\"hello\":\"watcher\"}')\n",
     )
     .unwrap();
     atomic_write(
         &tools_dir.join("disk_hello.toml"),
         br#"name = "disk_hello"
 description = "Loaded via OS file watcher"
-runtime = "sh"
-entrypoint = "disk_hello.sh"
+runtime = "python3"
+entrypoint = "disk_hello.py"
 
 [input_schema]
 type = "object"
@@ -497,7 +531,9 @@ type = "object"
     let mut saw_sse_push = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while tokio::time::Instant::now() < deadline {
-        if let Ok(Ok(Some(chunk))) = tokio::time::timeout(Duration::from_secs(2), sse_resp.chunk()).await {
+        if let Ok(Ok(Some(chunk))) =
+            tokio::time::timeout(Duration::from_secs(2), sse_resp.chunk()).await
+        {
             buffer.push_str(&String::from_utf8_lossy(&chunk));
             if buffer.contains("notifications/tools/list_changed") {
                 saw_sse_push = true;
@@ -505,7 +541,10 @@ type = "object"
             }
         }
     }
-    assert!(saw_sse_push, "expected SSE notifications/tools/list_changed after disk write, got: {buffer}");
+    assert!(
+        saw_sse_push,
+        "expected SSE notifications/tools/list_changed after disk write, got: {buffer}"
+    );
 
     // Call tools/list over POST /message
     let post_res = client
@@ -519,7 +558,9 @@ type = "object"
     let mut saw_disk_hello = false;
     let deadline2 = tokio::time::Instant::now() + Duration::from_secs(4);
     while tokio::time::Instant::now() < deadline2 {
-        if let Ok(Ok(Some(chunk))) = tokio::time::timeout(Duration::from_secs(2), sse_resp.chunk()).await {
+        if let Ok(Ok(Some(chunk))) =
+            tokio::time::timeout(Duration::from_secs(2), sse_resp.chunk()).await
+        {
             buffer.push_str(&String::from_utf8_lossy(&chunk));
             if buffer.contains("disk_hello") {
                 saw_disk_hello = true;
@@ -527,7 +568,10 @@ type = "object"
             }
         }
     }
-    assert!(saw_disk_hello, "expected disk_hello in SSE tools/list response");
+    assert!(
+        saw_disk_hello,
+        "expected disk_hello in SSE tools/list response"
+    );
 
     server_task.abort();
 }
@@ -622,7 +666,7 @@ for line in sys.stdin:
     cfg.server.port = 0;
     cfg.upstreams = vec![UpstreamConfig {
         name: "mock".to_string(),
-        command: "python3".to_string(),
+        command: test_python_bin().to_string(),
         args: vec![mock_server.to_string_lossy().to_string()],
         env: Default::default(),
         enabled: true,
@@ -678,10 +722,8 @@ for line in sys.stdin:
 
     // Call upstream tool over WebSocket
     let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
-    req.headers_mut().insert(
-        "Sec-WebSocket-Protocol",
-        HeaderValue::from_static("mcp-v1"),
-    );
+    req.headers_mut()
+        .insert("Sec-WebSocket-Protocol", HeaderValue::from_static("mcp-v1"));
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     ws.send(WsMessage::Text(
         json!({
@@ -765,7 +807,8 @@ for line in sys.stdin:
     ))
     .await
     .unwrap();
-    let denied_read: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let denied_read: Value =
+        serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
     assert!(denied_read.get("error").is_some());
 
     // 2. Propose add_root capability via MCP tool
@@ -791,25 +834,36 @@ for line in sys.stdin:
     let mut add_root_grant_id = String::new();
     let mut saw_grant_notif = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
-    while tokio::time::Instant::now() < deadline && (add_root_grant_id.is_empty() || !saw_grant_notif) {
+    while tokio::time::Instant::now() < deadline
+        && (add_root_grant_id.is_empty() || !saw_grant_notif)
+    {
         if let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
             if let Ok(txt) = msg.to_text() {
                 let v: Value = serde_json::from_str(txt).unwrap();
-                if v.get("method").and_then(|m| m.as_str()) == Some("notifications/anima/grant_requested") {
+                if v.get("method").and_then(|m| m.as_str())
+                    == Some("notifications/anima/grant_requested")
+                {
                     saw_grant_notif = true;
                 }
                 if v.get("id") == Some(&json!(2)) {
-                    let body: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+                    let body: Value =
+                        serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap())
+                            .unwrap();
                     add_root_grant_id = body["grant_id"].as_str().unwrap().to_string();
                 }
             }
         }
     }
-    assert!(saw_grant_notif, "expected WS notifications/anima/grant_requested");
+    assert!(
+        saw_grant_notif,
+        "expected WS notifications/anima/grant_requested"
+    );
 
     // 3. Approve add_root via HTTP API -> read_file succeeds immediately + persisted to config.toml
     let approve_res: Value = http
-        .post(format!("http://{addr}/api/grants/{add_root_grant_id}/approve"))
+        .post(format!(
+            "http://{addr}/api/grants/{add_root_grant_id}/approve"
+        ))
         .send()
         .await
         .unwrap()
@@ -839,14 +893,20 @@ for line in sys.stdin:
                 let v: Value = serde_json::from_str(txt).unwrap();
                 if v.get("id") == Some(&json!(3)) {
                     assert_eq!(v["result"]["isError"], false);
-                    assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("unlocked by live grant"));
+                    assert!(v["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("unlocked by live grant"));
                     read_ok = true;
                     break;
                 }
             }
         }
     }
-    assert!(read_ok, "expected read_file on newly granted root to succeed immediately");
+    assert!(
+        read_ok,
+        "expected read_file on newly granted root to succeed immediately"
+    );
 
     // 4. Propose mount_upstream -> approve -> invoke dyn.ping_pong -> unmount_upstream
     ws.send(WsMessage::Text(
@@ -859,7 +919,7 @@ for line in sys.stdin:
                 "arguments": {
                     "kind": "mount_upstream",
                     "name": "dyn",
-                    "command": "python3",
+                    "command": test_python_bin(),
                     "args": [mock_server.to_str().unwrap()],
                     "reason": "Mount dynamic upstream MCP server"
                 }
@@ -877,7 +937,9 @@ for line in sys.stdin:
             if let Ok(txt) = msg.to_text() {
                 let v: Value = serde_json::from_str(txt).unwrap();
                 if v.get("id") == Some(&json!(4)) {
-                    let body: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+                    let body: Value =
+                        serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap())
+                            .unwrap();
                     mount_grant_id = body["grant_id"].as_str().unwrap().to_string();
                 }
             }

@@ -39,8 +39,12 @@ pub fn build_runtime(home: &Path, config: AnimaConfig, watch_tools: bool) -> Res
     std::fs::create_dir_all(&tools_dir)?;
     std::fs::create_dir_all(&logs_dir)?;
 
-    let sandbox = Arc::new(RwLock::new(PathSandbox::new(&config.security.allowed_roots)?));
-    let command_guard = Arc::new(CommandGuard::new(&config.security.blocked_command_patterns)?);
+    let sandbox = Arc::new(RwLock::new(PathSandbox::new(
+        &config.security.allowed_roots,
+    )?));
+    let command_guard = Arc::new(CommandGuard::new(
+        &config.security.blocked_command_patterns,
+    )?);
     let registry = ToolRegistry::new(builtin_definitions());
     let upstream_manager = Arc::new(UpstreamManager::new());
     let grants = GrantManager::new();
@@ -78,7 +82,12 @@ pub fn build_runtime(home: &Path, config: AnimaConfig, watch_tools: bool) -> Res
     };
 
     let dispatcher = McpDispatcher::new(ctx.clone());
-    let state = GatewayState::new(config_arc.clone(), dispatcher, registry.clone(), ctx.clone());
+    let state = GatewayState::new(
+        config_arc.clone(),
+        dispatcher,
+        registry.clone(),
+        ctx.clone(),
+    );
     let router = build_router(state.clone());
 
     Ok(DaemonRuntime {

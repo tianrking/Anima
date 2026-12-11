@@ -149,9 +149,7 @@ pub async fn search_code(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
             .replace('\\', "/");
         if let Some(g) = &glob_re {
             let cmp = if rel.is_empty() {
-                path.file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
+                path.file_name().and_then(|s| s.to_str()).unwrap_or("")
             } else {
                 rel.as_str()
             };
@@ -196,9 +194,9 @@ pub async fn search_code(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
                 let start = idx.saturating_sub(context_lines);
                 let end = (idx + context_lines + 1).min(lines.len());
                 let mut block = Vec::new();
-                for j in start..end {
+                for (j, ctx_line) in lines.iter().enumerate().take(end).skip(start) {
                     let marker = if j == idx { ':' } else { '-' };
-                    block.push(format!("{}{}{}: {}", display_path, marker, j + 1, lines[j]));
+                    block.push(format!("{display_path}{marker}{}: {ctx_line}", j + 1));
                 }
                 hits.push(block.join("\n"));
                 if end < lines.len() {
@@ -213,7 +211,11 @@ pub async fn search_code(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         params.pattern,
         files_searched,
         hits.iter().filter(|h| *h != "--").count(),
-        if truncated_hits { " (limit reached)" } else { "" }
+        if truncated_hits {
+            " (limit reached)"
+        } else {
+            ""
+        }
     );
     let body = if hits.is_empty() {
         "(no matches)".to_string()

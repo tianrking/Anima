@@ -8,7 +8,9 @@ use tracing_subscriber::EnvFilter;
 
 use anima::audit::AuditLogger;
 use anima::build_runtime;
-use anima::config::{config_file_path, init_home, load_or_init, logs_dir_path, resolve_home, tools_dir_path};
+use anima::config::{
+    config_file_path, init_home, load_or_init, logs_dir_path, resolve_home, tools_dir_path,
+};
 use anima::registry::ToolRegistry;
 use anima::sandbox::PathSandbox;
 use anima::service::{install_service, status_service, uninstall_service};
@@ -164,7 +166,10 @@ async fn main() -> Result<()> {
             );
             tracing::info!("  WebSocket : ws://{}/ws", bound);
             tracing::info!("  SSE       : http://{}/sse", bound);
-            tracing::info!("  API       : http://{}/api/tools  |  POST /api/route-tools", bound);
+            tracing::info!(
+                "  API       : http://{}/api/tools  |  POST /api/route-tools",
+                bound
+            );
             tracing::info!("  Health    : http://{}/health", bound);
             tracing::info!("  Tools dir : {}", tools_dir_path(&home_dir).display());
             tracing::info!(
@@ -259,9 +264,7 @@ async fn main() -> Result<()> {
                 for dyn_tool in reg.list_dynamic() {
                     println!(
                         "  - {:<20} [{}] {}",
-                        dyn_tool.definition.name,
-                        dyn_tool.runtime,
-                        dyn_tool.definition.description
+                        dyn_tool.definition.name, dyn_tool.runtime, dyn_tool.definition.description
                     );
                 }
                 if !summary.errors.is_empty() {
@@ -295,7 +298,10 @@ async fn main() -> Result<()> {
             let audit = AuditLogger::new(&logs_dir_path(&home_dir));
             let entries = audit.recent(limit);
             if entries.is_empty() {
-                println!("No audit log entries found in {}", logs_dir_path(&home_dir).display());
+                println!(
+                    "No audit log entries found in {}",
+                    logs_dir_path(&home_dir).display()
+                );
             } else {
                 for e in entries {
                     println!(
@@ -304,8 +310,12 @@ async fn main() -> Result<()> {
                         e.event,
                         e.target,
                         e.origin.as_deref().unwrap_or("-"),
-                        e.is_error.map(|b| b.to_string()).unwrap_or_else(|| "-".into()),
-                        e.duration_ms.map(|d| d.to_string()).unwrap_or_else(|| "-".into()),
+                        e.is_error
+                            .map(|b| b.to_string())
+                            .unwrap_or_else(|| "-".into()),
+                        e.duration_ms
+                            .map(|d| d.to_string())
+                            .unwrap_or_else(|| "-".into()),
                         e.detail.as_deref().unwrap_or("")
                     );
                 }

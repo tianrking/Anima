@@ -174,7 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
 
       const after = adapter.getInputText();
       if (shouldAutoSendAfterInsert(before, after, payloadText)) {
-        setTimeout(() => adapter.clickSend(), 200);
+        void adapter.clickSendAsync(2500);
       } else {
         showToast('Draft changed during run — auto-send skipped');
       }
@@ -210,8 +210,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         };
       });
 
-      // Discard stale DOM insertion if user switched conversations while batch ran
-      if (conversationKeyRef.current !== convKeyAtStart) {
+      // Discard stale DOM insertion only if user navigated to a different conversation
+      if (!adapter.isSameConversation(convKeyAtStart, conversationKeyRef.current)) {
         return;
       }
 
@@ -238,12 +238,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
     (forceIncludeExisting = false) => {
       const currentKey = getConversationKey();
       if (currentKey !== conversationKeyRef.current) {
+        const isFirstTurnMigration = adapter.isSameConversation(conversationKeyRef.current, currentKey);
         conversationKeyRef.current = currentKey;
-        processedSignaturesRef.current.clear();
-        setPendingCalls([]);
-        setRecords([]);
-        seedExistingHistoryCalls();
-        return;
+        if (!isFirstTurnMigration) {
+          processedSignaturesRef.current.clear();
+          setPendingCalls([]);
+          setRecords([]);
+          seedExistingHistoryCalls();
+          return;
+        }
       }
 
       if (adapter.isGenerating()) return;
@@ -616,7 +619,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter }) => {
         <div className="anima-brand">
           <span className={`anima-dot ${snapshot.status}`} />
           <span>Anima Bridge</span>
-          <span className="anima-site-pill">{adapter.label}</span>
+          <span className="anima-site-pill">
+            {adapter.label}
+            {adapter.subMode?.() ? ` · ${adapter.subMode()}` : ''}
+          </span>
         </div>
         <button className="anima-btn" onClick={() => setOpen(false)}>
           Hide

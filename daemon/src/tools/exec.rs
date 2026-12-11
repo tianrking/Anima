@@ -41,7 +41,8 @@ struct ExecCommandArgs {
 }
 
 pub async fn exec_command(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-    let params: ExecCommandArgs = serde_json::from_value(args).context("invalid exec_command arguments")?;
+    let params: ExecCommandArgs =
+        serde_json::from_value(args).context("invalid exec_command arguments")?;
     if params.command.trim().is_empty() {
         return Ok(ToolOutput::err("command must not be empty"));
     }
@@ -140,8 +141,18 @@ pub async fn run_command_with_pgroup(
             c
         }
         None => {
-            let mut c = Command::new("/bin/sh");
-            c.arg("-c").arg(program_or_shell_cmd);
+            #[cfg(unix)]
+            let c = {
+                let mut sh = Command::new("/bin/sh");
+                sh.arg("-c").arg(program_or_shell_cmd);
+                sh
+            };
+            #[cfg(windows)]
+            let c = {
+                let mut sh = Command::new("cmd");
+                sh.args(["/C", program_or_shell_cmd]);
+                sh
+            };
             c
         }
     };
@@ -171,7 +182,7 @@ pub async fn run_command_with_pgroup(
 
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("failed to spawn command '{}'", program_or_shell_cmd))?;
+        .with_context(|| format!("failed to spawn command '{program_or_shell_cmd}'"))?;
     let pid = child.id();
 
     if let Some(payload) = stdin_payload {
@@ -207,6 +218,15 @@ pub async fn run_command_with_pgroup(
                 unsafe {
                     libc::kill(pgid, libc::SIGKILL);
                 }
+            }
+            #[cfg(windows)]
+            if let Some(pid_u32) = pid {
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid_u32.to_string(), "/T", "/F"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
             }
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;

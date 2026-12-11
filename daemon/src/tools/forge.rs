@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::registry::schema::{validate_json_schema, validate_tool_name, ForgedManifest};
@@ -21,7 +22,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "name": { "type": "string", "description": "Tool name (^[a-zA-Z][a-zA-Z0-9_-]{0,63}$). Cannot shadow built-in tools." },
                     "description": { "type": "string", "description": "Clear description of what the forged tool does." },
                     "input_schema": { "type": "object", "description": "JSON Schema object for tool parameters (must have type='object')." },
-                    "runtime": { "type": "string", "enum": ["python3", "bash", "sh"], "description": "Script interpreter runtime." },
+                    "runtime": { "type": "string", "enum": ["python3", "python", "bash", "sh", "pwsh", "powershell"], "description": "Script interpreter runtime." },
                     "code": { "type": "string", "description": "Script source code. Reads JSON args from sys.stdin/cat and writes result to stdout." },
                     "timeout_ms": { "type": "integer", "minimum": 100, "description": "Optional per-tool execution timeout in milliseconds." }
                 },
@@ -66,7 +67,8 @@ struct ForgeToolArgs {
 }
 
 pub async fn forge_tool(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-    let params: ForgeToolArgs = serde_json::from_value(args).context("invalid forge_tool arguments")?;
+    let params: ForgeToolArgs =
+        serde_json::from_value(args).context("invalid forge_tool arguments")?;
     validate_tool_name(&params.name)?;
 
     if ctx.registry.is_builtin(&params.name) {
@@ -92,8 +94,9 @@ pub async fn forge_tool(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
     validate_json_schema(&params.input_schema)?;
 
     let ext = match params.runtime.as_str() {
-        "python3" => "py",
+        "python3" | "python" => "py",
         "bash" | "sh" => "sh",
+        "pwsh" | "powershell" => "ps1",
         _ => "txt",
     };
     let entrypoint = format!("{}.{}", params.name, ext);
@@ -131,12 +134,17 @@ pub async fn forge_tool(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
 
     let rendered_toml = toml::to_string_pretty(&manifest)
         .context("failed to serialize forged tool manifest to TOML")?;
-    atomic_write(&manifest_path, rendered_toml.as_bytes())
-        .with_context(|| format!("failed to write forged manifest {}", manifest_path.display()))?;
+    atomic_write(&manifest_path, rendered_toml.as_bytes()).with_context(|| {
+        format!(
+            "failed to write forged manifest {}",
+            manifest_path.display()
+        )
+    })?;
 
-    let summary = ctx
-        .registry
-        .reload_from_dir(&ctx.tools_dir, &ctx.config_snapshot().forge.allowed_runtimes);
+    let summary = ctx.registry.reload_from_dir(
+        &ctx.tools_dir,
+        &ctx.config_snapshot().forge.allowed_runtimes,
+    );
 
     if !summary.errors.is_empty() && ctx.registry.lookup(&params.name).is_none() {
         return Ok(ToolOutput::err(format!(
@@ -161,7 +169,8 @@ struct UnforgeToolArgs {
 }
 
 pub async fn unforge_tool(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-    let params: UnforgeToolArgs = serde_json::from_value(args).context("invalid unforge_tool arguments")?;
+    let params: UnforgeToolArgs =
+        serde_json::from_value(args).context("invalid unforge_tool arguments")?;
     validate_tool_name(&params.name)?;
 
     if ctx.registry.is_builtin(&params.name) {
@@ -199,9 +208,10 @@ pub async fn unforge_tool(ctx: &ToolContext, args: Value) -> Result<ToolOutput> 
         }
     }
 
-    let summary = ctx
-        .registry
-        .reload_from_dir(&ctx.tools_dir, &ctx.config_snapshot().forge.allowed_runtimes);
+    let summary = ctx.registry.reload_from_dir(
+        &ctx.tools_dir,
+        &ctx.config_snapshot().forge.allowed_runtimes,
+    );
 
     if !removed_any {
         return Ok(ToolOutput::err(format!(
@@ -224,8 +234,9 @@ struct ListForgedArgs {
 }
 
 pub async fn list_forged_tools(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
-    let params: ListForgedArgs =
-        serde_json::from_value(args).unwrap_or(ListForgedArgs { include_code: false });
+    let params: ListForgedArgs = serde_json::from_value(args).unwrap_or(ListForgedArgs {
+        include_code: false,
+    });
     let items = ctx.registry.list_dynamic();
     let payload: Vec<Value> = items
         .into_iter()
@@ -254,9 +265,7 @@ pub async fn execute_dynamic_tool(
     tool: &DynamicTool,
     arguments: Value,
 ) -> Result<ToolOutput> {
-    let cwd = ctx
-        .primary_root()
-        .unwrap_or_else(|_| ctx.tools_dir.clone());
+    let cwd = ctx.primary_root().unwrap_or_else(|_| ctx.tools_dir.clone());
 
     let cfg = ctx.config_snapshot();
     let timeout_ms = tool
@@ -265,7 +274,7 @@ pub async fn execute_dynamic_tool(
         .clamp(100, cfg.forge.max_timeout_ms);
 
     let payload = serde_json::to_vec(&arguments)?;
-    let script_arg = vec![tool.script_path.to_string_lossy().to_string()];
+    let (program, script_args) = resolve_runtime_invocation(&tool.runtime, &tool.script_path);
     let mut env = std::collections::HashMap::new();
     env.insert("ANIMA_TOOL_NAME".to_string(), tool.definition.name.clone());
     env.insert(
@@ -274,8 +283,8 @@ pub async fn execute_dynamic_tool(
     );
 
     let res = run_command_with_pgroup(
-        &tool.runtime,
-        Some(&script_arg),
+        &program,
+        Some(&script_args),
         &cwd,
         Some(&env),
         Some(&payload),
@@ -311,4 +320,90 @@ pub async fn execute_dynamic_tool(
         return Ok(ToolOutput::ok(res.stderr));
     }
     Ok(ToolOutput::ok(res.stdout))
+}
+
+#[cfg(windows)]
+fn resolve_windows_python_program() -> (&'static str, Option<&'static str>) {
+    static WIN_PY: std::sync::OnceLock<(&'static str, Option<&'static str>)> =
+        std::sync::OnceLock::new();
+    *WIN_PY.get_or_init(|| {
+        let probe = |cmd: &str, arg: &str| {
+            std::process::Command::new(cmd)
+                .arg(arg)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+        if probe("python3", "--version") {
+            ("python3", None)
+        } else if probe("python", "--version") {
+            ("python", None)
+        } else if probe("py", "-3") {
+            ("py", Some("-3"))
+        } else {
+            ("python", None)
+        }
+    })
+}
+
+/// Resolves executable name and CLI flags for a forged runtime across Unix and Windows.
+pub fn resolve_runtime_invocation(runtime: &str, script_path: &Path) -> (String, Vec<String>) {
+    let script = script_path.to_string_lossy().to_string();
+    match runtime {
+        "pwsh" | "powershell" => (
+            runtime.to_string(),
+            vec![
+                "-NoProfile".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-File".to_string(),
+                script,
+            ],
+        ),
+        "python3" | "python" => {
+            #[cfg(windows)]
+            {
+                let (prog, extra_arg) = resolve_windows_python_program();
+                let mut args = Vec::new();
+                if let Some(flag) = extra_arg {
+                    args.push(flag.to_string());
+                }
+                args.push(script);
+                (prog.to_string(), args)
+            }
+            #[cfg(not(windows))]
+            {
+                (runtime.to_string(), vec![script])
+            }
+        }
+        other => (other.to_string(), vec![script]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_pwsh_and_standard_runtime_invocations() {
+        let script = Path::new("/tmp/check_env.ps1");
+        let (prog, args) = resolve_runtime_invocation("pwsh", script);
+        assert_eq!(prog, "pwsh");
+        assert_eq!(
+            args,
+            vec![
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "/tmp/check_env.ps1"
+            ]
+        );
+
+        let (sh_prog, sh_args) = resolve_runtime_invocation("bash", Path::new("/tmp/run.sh"));
+        assert_eq!(sh_prog, "bash");
+        assert_eq!(sh_args, vec!["/tmp/run.sh"]);
+    }
 }

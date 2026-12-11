@@ -11,7 +11,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -20,8 +20,24 @@ import { fileURLToPath } from 'node:url';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const animaRoot = path.resolve(scriptDir, '..');
-const daemonBin = path.join(animaRoot, 'daemon/target/release/anima');
+const daemonBin = path.join(
+  animaRoot,
+  'daemon/target/release',
+  process.platform === 'win32' ? 'anima.exe' : 'anima',
+);
 const starterToolsDir = path.join(animaRoot, 'examples/tools');
+
+function resolvePythonBin() {
+  for (const candidate of ['python3', 'python']) {
+    try {
+      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
+      return candidate;
+    } catch {}
+  }
+  return 'python3';
+}
+
+const pythonBin = resolvePythonBin();
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -162,12 +178,12 @@ host = "127.0.0.1"
 port = 0
 
 [security]
-allowed_roots = ["${tempRoot}"]
+allowed_roots = [${JSON.stringify(tempRoot)}]
 
 [[upstreams]]
 name = "mock"
-command = "python3"
-args = ["${mockUpstream}"]
+command = ${JSON.stringify(pythonBin)}
+args = [${JSON.stringify(mockUpstream)}]
 enabled = true
 `,
     'utf8',
@@ -325,7 +341,9 @@ enabled = true
 
     // Copy Starter Forge Pack `sys_info` onto disk -> verify hot-watcher loads & executes it
     fs.copyFileSync(path.join(starterToolsDir, 'sys_info.py'), path.join(tempHome, 'tools/sys_info.py'));
-    fs.chmodSync(path.join(tempHome, 'tools/sys_info.py'), 0o755);
+    if (process.platform !== 'win32') {
+      fs.chmodSync(path.join(tempHome, 'tools/sys_info.py'), 0o755);
+    }
     fs.copyFileSync(path.join(starterToolsDir, 'sys_info.toml'), path.join(tempHome, 'tools/sys_info.toml'));
 
     const sysDeadline = Date.now() + 4000;

@@ -32,9 +32,7 @@ pub fn validate_tool_name(name: &str) -> Result<()> {
     static NAME_RE: OnceLock<Regex> = OnceLock::new();
     let re = NAME_RE.get_or_init(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$").unwrap());
     if !re.is_match(name) {
-        bail!(
-            "invalid tool name '{name}': must match ^[a-zA-Z][a-zA-Z0-9_-]{{0,63}}$"
-        );
+        bail!("invalid tool name '{name}': must match ^[a-zA-Z][a-zA-Z0-9_-]{{0,63}}$");
     }
     Ok(())
 }
@@ -44,10 +42,7 @@ pub fn is_safe_flat_filename(name: &str) -> bool {
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains("..")
-        && Path::new(name)
-            .file_name()
-            .and_then(|s| s.to_str())
-            == Some(name)
+        && Path::new(name).file_name().and_then(|s| s.to_str()) == Some(name)
 }
 
 pub fn validate_json_schema(schema: &Value) -> Result<()> {
@@ -109,7 +104,10 @@ impl ForgedManifest {
             bail!("forged tool '{}' cannot shadow a built-in tool", self.name);
         }
         if self.description.trim().is_empty() {
-            bail!("forged tool '{}' must have a non-empty description", self.name);
+            bail!(
+                "forged tool '{}' must have a non-empty description",
+                self.name
+            );
         }
         if !allowed_runtimes.iter().any(|r| r == &self.runtime) {
             bail!(

@@ -29,7 +29,10 @@ fn write_temp_and_rename(path: &Path, bytes: &[u8], executable: bool) -> io::Res
         }
 
         drop(file);
+        #[cfg(not(windows))]
         fs::rename(&tmp_path, path)?;
+        #[cfg(windows)]
+        rename_replacing_windows(&tmp_path, path)?;
         Ok(())
     })();
 
@@ -37,6 +40,31 @@ fn write_temp_and_rename(path: &Path, bytes: &[u8], executable: bool) -> io::Res
         let _ = fs::remove_file(&tmp_path);
     }
     write_result
+}
+
+#[cfg(windows)]
+fn rename_replacing_windows(tmp_path: &Path, path: &Path) -> io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match fs::rename(tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                let _ = fs::remove_file(path);
+                if let Ok(()) = fs::rename(tmp_path, path) {
+                    return Ok(());
+                }
+                last_err = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(15 * (attempt + 1)));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("atomic rename failed on Windows")))
 }
 
 /// Atomically writes bytes to `path` via a sibling `.anima.tmp.<uuid>` file + `sync_all` + `rename`.

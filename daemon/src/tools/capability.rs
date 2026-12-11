@@ -29,7 +29,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "args": { "type": "array", "items": { "type": "string" }, "description": "Command arguments for kind='mount_upstream'." },
                 "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional environment variables for kind='mount_upstream'." },
                 "description": { "type": "string", "description": "Tool description for kind='forge_tool'." },
-                "runtime": { "type": "string", "enum": ["python3", "bash", "sh"], "description": "Script runtime for kind='forge_tool'." },
+                "runtime": { "type": "string", "enum": ["python3", "python", "bash", "sh", "pwsh", "powershell"], "description": "Script runtime for kind='forge_tool'." },
                 "input_schema": { "type": "object", "description": "JSON Schema object for kind='forge_tool'." },
                 "code": { "type": "string", "description": "Script source code for kind='forge_tool'." },
                 "timeout_ms": { "type": "integer", "minimum": 100, "description": "Optional timeout in ms." }

@@ -1,71 +1,20 @@
+import { aiStudioAdapter } from './aistudio.ts';
+import {
+  isButtonEnabled,
+  pollUntil,
+  readEditor,
+  readTextExcludingThoughts,
+  writeEditor,
+} from './domUtils.ts';
+import { geminiAdapter } from './gemini.ts';
 import type { SiteAdapter } from './types.ts';
 
-function readEditor(el: Element | null): string {
-  if (!el) return '';
-  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
-    return el.value;
-  }
-  return (el as HTMLElement).innerText ?? el.textContent ?? '';
-}
-
-function placeCaretAtEnd(el: HTMLElement): void {
-  const sel = window.getSelection();
-  if (!sel) return;
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  range.collapse(false);
-  sel.removeAllRanges();
-  sel.addRange(range);
-}
-
-function writeEditor(el: Element | null, text: string): boolean {
-  if (!el) return false;
-  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
-    const prev = el.value;
-    const next = prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text;
-    el.focus();
-    const proto =
-      el instanceof HTMLTextAreaElement
-        ? HTMLTextAreaElement.prototype
-        : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    setter?.call(el, next);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-  }
-
-  const htmlEl = el as HTMLElement;
-  htmlEl.focus();
-  placeCaretAtEnd(htmlEl);
-  const hasExisting = htmlEl.innerText.trim().length > 0;
-  const payload = hasExisting ? `\n\n${text}` : text;
-
-  // Prefer execCommand('insertText') which preserves newlines in Quill / ProseMirror
-  let inserted = false;
-  try {
-    inserted = document.execCommand('insertText', false, payload);
-  } catch {
-    inserted = false;
-  }
-
-  if (!inserted || !htmlEl.innerText.includes(text.slice(0, Math.min(text.length, 24)))) {
-    const lines = payload.split('\n');
-    for (const line of lines) {
-      const p = document.createElement('p');
-      if (line.length === 0) {
-        p.appendChild(document.createElement('br'));
-      } else {
-        p.textContent = line;
-      }
-      htmlEl.appendChild(p);
-    }
-    htmlEl.dispatchEvent(
-      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: payload }),
-    );
-  }
-  return true;
-}
+export { aiStudioAdapter, isAiStudioAppsRoute, isSameAiStudioConversation } from './aistudio.ts';
+export {
+  classifyGeminiButtonIconOrLabel,
+  geminiAdapter,
+  isSameGeminiConversation,
+} from './gemini.ts';
 
 export function getConversationKey(): string {
   return `${window.location.origin}${window.location.pathname}${window.location.search}`;
@@ -88,27 +37,30 @@ export function createDomAdapter(cfg: {
     return null;
   };
 
+  const clickSendOnce = (): boolean => {
+    const btn = findFirst(cfg.sendSelectors) as HTMLButtonElement | null;
+    if (!isButtonEnabled(btn)) return false;
+    btn!.click();
+    return true;
+  };
+
   return {
     id: cfg.id,
     label: cfg.label,
     matches: hostname => cfg.hostRegex.test(hostname),
+    isSameConversation: (prevUrl, nextUrl) => prevUrl === nextUrl,
     getInputText: () => readEditor(findFirst(cfg.inputSelectors)),
     insertText: text => writeEditor(findFirst(cfg.inputSelectors), text),
-    clickSend: () => {
-      const btn = findFirst(cfg.sendSelectors) as HTMLButtonElement | null;
-      if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') {
-        return false;
-      }
-      btn.click();
-      return true;
-    },
+    clickSend: clickSendOnce,
+    clickSendAsync: timeoutMs =>
+      pollUntil(() => !findFirst(cfg.stopSelectors) && clickSendOnce(), timeoutMs),
     getLatestAssistantTexts: () => {
       const results: string[] = [];
       for (const sel of cfg.messageSelectors) {
         const nodes = document.querySelectorAll(sel);
         if (nodes.length > 0) {
           nodes.forEach(n => {
-            const txt = (n as HTMLElement).innerText || n.textContent || '';
+            const txt = readTextExcludingThoughts(n);
             if (txt.includes('<anima_call')) {
               results.push(txt);
             }
@@ -121,26 +73,6 @@ export function createDomAdapter(cfg: {
     isGenerating: () => Boolean(findFirst(cfg.stopSelectors)),
   };
 }
-
-export const geminiAdapter = createDomAdapter({
-  id: 'gemini',
-  label: 'Gemini',
-  hostRegex: /(^|\.)gemini\.google\.com$/i,
-  inputSelectors: ['rich-textarea .ql-editor', 'div[contenteditable="true"][role="textbox"]'],
-  sendSelectors: ['button[aria-label*="Send"]', 'button.send-button', 'button[mattooltip*="Send"]'],
-  messageSelectors: ['model-response message-content', '.model-response-text', 'model-response'],
-  stopSelectors: ['button[aria-label*="Stop"]', '.stop-button'],
-});
-
-export const aiStudioAdapter = createDomAdapter({
-  id: 'aistudio',
-  label: 'AI Studio',
-  hostRegex: /(^|\.)aistudio\.google\.com$/i,
-  inputSelectors: ['textarea[aria-label*="prompt"]', 'ms-autosize-textarea textarea', 'textarea'],
-  sendSelectors: ['button[aria-label="Run"]', 'run-button button', 'button[type="submit"]'],
-  messageSelectors: ['ms-chat-turn[data-turn-role="Model"]', '.model-prompt-container', 'ms-text-chunk'],
-  stopSelectors: ['button[aria-label*="Stop"]', 'run-button button.stoppable'],
-});
 
 export const chatGptAdapter = createDomAdapter({
   id: 'chatgpt',

@@ -236,7 +236,11 @@ impl ToolRegistry {
     /// entries on parse/validation errors, and broadcasts `ToolsChanged` if the dynamic set changed.
     pub fn reload_from_dir(&self, tools_dir: &Path, allowed_runtimes: &[String]) -> ReloadSummary {
         if let Err(err) = fs::create_dir_all(tools_dir) {
-            tracing::error!("failed to ensure tools_dir {}: {}", tools_dir.display(), err);
+            tracing::error!(
+                "failed to ensure tools_dir {}: {}",
+                tools_dir.display(),
+                err
+            );
             return ReloadSummary {
                 loaded: 0,
                 errors: vec![err.to_string()],
@@ -332,26 +336,22 @@ impl ToolRegistry {
                     next_dynamic.insert(name, tool);
                 }
                 Err(err) => {
-                    let msg = format!(
-                        "invalid tool manifest {}: {}",
-                        manifest_path.display(),
-                        err
-                    );
+                    let msg = format!("invalid tool manifest {}: {}", manifest_path.display(), err);
                     tracing::warn!("{msg}");
                     errors.push(msg);
 
                     // Preserve the previous valid definition if one existed for this manifest file.
                     if let Some(prev_tool) = prev_by_manifest.get(&fname) {
                         let name = prev_tool.definition.name.clone();
-                        if !next_dynamic.contains_key(&name) {
+                        next_dynamic.entry(name.clone()).or_insert_with(|| {
                             tracing::info!(
                                 "preserving previously valid tool '{}' after invalid reload of {}",
                                 name,
                                 fname
                             );
                             next_by_manifest.insert(fname, prev_tool.clone());
-                            next_dynamic.insert(name, prev_tool.clone());
-                        }
+                            prev_tool.clone()
+                        });
                     }
                 }
             }

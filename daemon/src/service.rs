@@ -8,6 +8,7 @@ use crate::util::atomic_write;
 
 pub const LAUNCHD_LABEL: &str = "io.github.tianrking.anima";
 pub const SYSTEMD_UNIT_NAME: &str = "anima.service";
+pub const WINDOWS_TASK_NAME: &str = "AnimaDaemon";
 
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -130,6 +131,54 @@ WantedBy=default.target
     )
 }
 
+pub fn render_windows_task_xml(
+    bin_path: &Path,
+    home: &Path,
+    port: Option<u16>,
+    roots: &[PathBuf],
+) -> String {
+    let args = build_start_args(bin_path, home, port, roots);
+    let cli_args = args[1..]
+        .iter()
+        .map(|a| format!("\"{}\"", a.replace('"', "\\\"")))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Anima Local-First MCP Daemon ({WINDOWS_TASK_NAME})</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>3</Count>
+    </RestartOnFailure>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{}</Command>
+      <Arguments>{}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        xml_escape(&bin_path.to_string_lossy()),
+        xml_escape(&cli_args)
+    )
+}
+
 pub fn service_file_path() -> Result<PathBuf> {
     let user_home = dirs::home_dir().context("cannot resolve user home directory")?;
     #[cfg(target_os = "macos")]
@@ -138,7 +187,13 @@ pub fn service_file_path() -> Result<PathBuf> {
             .join("Library/LaunchAgents")
             .join(format!("{LAUNCHD_LABEL}.plist")))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        Ok(user_home
+            .join(".anima")
+            .join(format!("{WINDOWS_TASK_NAME}.xml")))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Ok(user_home
             .join(".config/systemd/user")
@@ -157,7 +212,9 @@ pub fn install_service(
 
     #[cfg(target_os = "macos")]
     let content = render_launchd_plist(&bin_path, home, port, roots);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    let content = render_windows_task_xml(&bin_path, home, port, roots);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let content = render_systemd_unit(&bin_path, home, port, roots);
 
     if dry_run {
@@ -188,7 +245,33 @@ pub fn install_service(
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let status = Command::new("schtasks")
+            .args([
+                "/Create",
+                "/TN",
+                WINDOWS_TASK_NAME,
+                "/XML",
+                &service_path.to_string_lossy(),
+                "/F",
+            ])
+            .status();
+        match status {
+            Ok(s) if s.success() => {
+                let _ = Command::new("schtasks")
+                    .args(["/Run", "/TN", WINDOWS_TASK_NAME])
+                    .status();
+                println!("Registered & started Windows scheduled task: {WINDOWS_TASK_NAME}");
+            }
+            _ => println!(
+                "Run manually in PowerShell/CMD: schtasks /Create /TN {WINDOWS_TASK_NAME} /XML \"{}\" /F",
+                service_path.display()
+            ),
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = Command::new("systemctl")
             .args(["--user", "daemon-reload"])
@@ -210,7 +293,10 @@ pub fn install_service(
 pub fn uninstall_service(dry_run: bool) -> Result<()> {
     let service_path = service_file_path()?;
     if dry_run {
-        println!("[dry-run] Would remove service file: {}", service_path.display());
+        println!(
+            "[dry-run] Would remove service file: {}",
+            service_path.display()
+        );
         return Ok(());
     }
 
@@ -225,7 +311,13 @@ pub fn uninstall_service(dry_run: bool) -> Result<()> {
             .args(["unload", &service_path.to_string_lossy()])
             .status();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("schtasks")
+            .args(["/Delete", "/TN", WINDOWS_TASK_NAME, "/F"])
+            .status();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = Command::new("systemctl")
             .args(["--user", "disable", "--now", SYSTEMD_UNIT_NAME])
@@ -256,14 +348,29 @@ pub fn status_service(home: &Path) -> Result<()> {
 
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("launchctl").args(["list", LAUNCHD_LABEL]).output();
+        let out = Command::new("launchctl")
+            .args(["list", LAUNCHD_LABEL])
+            .output();
         match out {
             Ok(o) if o.status.success() => println!("  launchctl  : loaded ({LAUNCHD_LABEL})"),
             _ => println!("  launchctl  : not loaded"),
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let out = Command::new("schtasks")
+            .args(["/Query", "/TN", WINDOWS_TASK_NAME])
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                println!("  schtasks   : registered ({WINDOWS_TASK_NAME})")
+            }
+            _ => println!("  schtasks   : not registered"),
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let out = Command::new("systemctl")
             .args(["--user", "is-active", SYSTEMD_UNIT_NAME])
@@ -285,7 +392,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_escaped_launchd_and_systemd_manifests() {
+    fn renders_escaped_launchd_systemd_and_windows_manifests() {
         let bin = Path::new("/usr/local/bin/anima");
         let home = Path::new("/Users/dev/.anima");
         let roots = vec![PathBuf::from("/Users/dev/Code & Work")];
@@ -298,5 +405,16 @@ mod tests {
         let unit = render_systemd_unit(bin, home, Some(3006), &roots);
         assert!(unit.contains("ExecStart=\"/usr/local/bin/anima\" \"start\""));
         assert!(unit.contains("Environment=ANIMA_HOME=\"/Users/dev/.anima\""));
+
+        let xml = render_windows_task_xml(
+            Path::new(r"C:\Program Files\Anima\anima.exe"),
+            Path::new(r"C:\Users\dev\.anima"),
+            Some(3006),
+            &[PathBuf::from(r"C:\Users\dev\Code & Work")],
+        );
+        assert!(xml.contains(WINDOWS_TASK_NAME));
+        assert!(xml.contains("<LogonTrigger>"));
+        assert!(xml.contains("<Command>C:\\Program Files\\Anima\\anima.exe</Command>"));
+        assert!(xml.contains("Code &amp; Work"));
     }
 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::util::atomic_write;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnimaConfig {
     pub server: ServerConfig,
@@ -14,18 +14,6 @@ pub struct AnimaConfig {
     pub exec: ExecConfig,
     pub forge: ForgeConfig,
     pub upstreams: Vec<UpstreamConfig>,
-}
-
-impl Default for AnimaConfig {
-    fn default() -> Self {
-        Self {
-            server: ServerConfig::default(),
-            security: SecurityConfig::default(),
-            exec: ExecConfig::default(),
-            forge: ForgeConfig::default(),
-            upstreams: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,8 +109,11 @@ impl Default for ForgeConfig {
             max_timeout_ms: 120_000,
             allowed_runtimes: vec![
                 "python3".to_string(),
+                "python".to_string(),
                 "bash".to_string(),
                 "sh".to_string(),
+                "pwsh".to_string(),
+                "powershell".to_string(),
             ],
         }
     }

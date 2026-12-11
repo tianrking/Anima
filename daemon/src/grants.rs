@@ -170,7 +170,7 @@ impl GrantManager {
             } => {
                 validate_tool_name(name)?;
                 if ctx.registry.is_builtin(name) {
-                    bail!("cannot forge tool '{}': shadows a built-in tool", name);
+                    bail!("cannot forge tool '{name}': shadows a built-in tool");
                 }
                 if description.trim().is_empty() {
                     bail!("forged tool description must not be empty");
@@ -183,7 +183,7 @@ impl GrantManager {
                     cfg.forge.allowed_runtimes.clone()
                 };
                 if !allowed.iter().any(|r| r == runtime) {
-                    bail!("runtime '{}' is not in allowed_runtimes ({:?})", runtime, allowed);
+                    bail!("runtime '{runtime}' is not in allowed_runtimes ({allowed:?})");
                 }
                 validate_json_schema(input_schema)?;
             }
@@ -243,7 +243,7 @@ impl GrantManager {
                     entry.status = GrantStatus::Approved;
                     entry.clone()
                 }
-                other => bail!("grant '{id}' is already {:?}", other),
+                other => bail!("grant '{id}' is already {other:?}"),
             }
         };
 
@@ -294,11 +294,7 @@ impl GrantManager {
                     cfg.upstreams.push(up_cfg);
                     save_config(&ctx.home_dir, &cfg)?;
                 }
-                message = format!(
-                    "Mounted upstream MCP '{}' with {} tools",
-                    name,
-                    tools.len()
-                );
+                message = format!("Mounted upstream MCP '{}' with {} tools", name, tools.len());
                 activated_tools = tools;
                 Ok(())
             }
@@ -398,7 +394,7 @@ impl GrantManager {
                     entry.status = GrantStatus::Denied;
                     entry.clone()
                 }
-                other => bail!("grant '{id}' is already {:?}", other),
+                other => bail!("grant '{id}' is already {other:?}"),
             }
         };
 
