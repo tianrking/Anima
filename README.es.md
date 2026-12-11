@@ -1,26 +1,46 @@
-# Anima
+<div align="center">
 
-> **Dando manos locales y herramientas vivas auto-forjadas a la IA en la web.**
+<img src="assets/anima-banner.jpg" alt="Anima — Model Context Protocol Web Bridge & Daemon" width="760" />
 
-<p align="left">
-  <a href="README.md">English</a> &bull;
-  <a href="README.zh-HK.md">繁體中文</a> &bull;
+<h3>Dando manos locales y herramientas vivas auto-forjadas a la IA en la web.</h3>
+
+<p>
+  <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
+  <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
+  <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
+  <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="License" />
+</p>
+
+<p>
+  <a href="README.md">English</a> &nbsp;&bull;&nbsp;
+  <a href="README.zh-HK.md">繁體中文</a> &nbsp;&bull;&nbsp;
   <strong>Español</strong>
 </p>
 
-**Anima** es un sistema MCP (Model Context Protocol) local-first de alto rendimiento compuesto por un demonio Rust en un único binario (**`anima`**) y una extensión de Chrome con sincronización en caliente (**`Anima Bridge`**). Reemplaza la pesada pila `Node Proxy + server-filesystem + desktop-commander` por un entorno nativo ligero que conecta las interfaces web de IA (Google AI Studio, Gemini, ChatGPT, Claude, etc.) directamente con tu entorno local de ingeniería—y permite que la IA cree, cargue en caliente e invoque nuevas herramientas en mitad de la conversación sin reiniciar nada.
+<p>
+  <a href="#arquitectura-del-sistema">Arquitectura</a> &nbsp;&bull;&nbsp;
+  <a href="#herramientas-integradas">Herramientas</a> &nbsp;&bull;&nbsp;
+  <a href="#inicio-rápido">Inicio Rápido</a> &nbsp;&bull;&nbsp;
+  <a href="#tool-forge">Tool Forge</a> &nbsp;&bull;&nbsp;
+  <a href="#modelo-de-seguridad">Seguridad</a> &nbsp;&bull;&nbsp;
+  <a href="#verificación">Verificación</a>
+</p>
+
+</div>
 
 ---
 
-## ¿Por qué Anima?
+**Anima** es un sistema MCP (Model Context Protocol) local-first de alto rendimiento compuesto por un demonio Rust en un único binario (**`anima`**) y una extensión de Chrome con sincronización en caliente (**`Anima Bridge`**). Reemplaza la pesada pila `Node Proxy + server-filesystem + desktop-commander` por un entorno nativo ligero que conecta las interfaces web de IA (Google AI Studio, Gemini, ChatGPT, Claude, etc.) directamente con tu entorno local de ingeniería—y permite que la IA cree, cargue en caliente e invoque nuevas herramientas en mitad de la conversación sin reiniciar nada.
 
-Los modelos web viven aislados dentro del navegador, mientras que los puentes locales tradicionales arrastran tres problemas crónicos:
+## Comparativa Rápida
 
-1. **Exceso de procesos y arranque lento**: Ejecutar un proxy Node.js junto con servidores MCP separados para archivos y terminal consume cientos de megabytes y se rompe con facilidad.
-2. **Recarga en caliente incompleta**: Añadir una nueva herramienta obliga a reiniciar el demonio, recargar la pestaña o marcar casillas manualmente en la barra lateral antes de poder usarla.
-3. **E/S de archivos insegura o costosa en tokens**: Los servidores heredados suelen reescribir archivos completos, carecen de eliminación segura hacia la papelera del sistema o son vulnerables a escapes mediante enlaces simbólicos.
-
-**Anima** resuelve los tres problemas con una arquitectura limpia en tres capas.
+| Dimensión | Pila Multi-Proxy Heredada | **Anima** |
+| --- | --- | --- |
+| **Huella y Arranque** | Proxy Node.js + múltiples servidores Node/Python | **Binario Rust estático único (~6.8 MB)** con arranque en milisegundos |
+| **Recarga en Caliente** | Reiniciar proxy, recargar pestaña, marcar casillas a mano | **Cero reinicios**: debounce `notify` 150ms &rarr; `notifications/tools/list_changed` &rarr; auto-activación |
+| **Edición y Borrado** | Reescrituras completas costosas en tokens; sin papelera | **`.tmp` + `sync_all` + `rename` atómico**, Unified Diff (`dry_run`) y **Papelera OS por defecto** |
+| **Extensibilidad** | Programar, empaquetar y reiniciar servidores externos | **`forge_tool` en chat**: la IA escribe `python3`/`bash`/`sh` + `.toml` y lo usa al instante |
+| **Fiabilidad de Red** | Cortes SSE al cambiar de pestaña; bloqueos secuenciales | **WebSocket full-duplex (`mcp-v1`)** principal + **SSE asíncrono `202 Accepted`** compatible |
 
 ---
 
@@ -29,25 +49,25 @@ Los modelos web viven aislados dentro del navegador, mientras que los puentes lo
 ```mermaid
 flowchart LR
     subgraph Browser["1. Capa de Control del Navegador — Anima Bridge (Extensión Chrome)"]
-        DOM["Adaptador DOM Web AI\n(Gemini / AI Studio / ChatGPT / Claude)"]
-        Store["Barra Lateral Shadow DOM\n(Auto-activación sin parpadeos de nuevas herramientas)"]
-        Client["Clientes Nativos WS y SSE\n(Escucha notifications/tools/list_changed)"]
+        DOM["Adaptador DOM Web AI\nGemini / AI Studio / ChatGPT / Claude"]
+        Store["Barra Lateral Shadow DOM\nAuto-activación sin parpadeos"]
+        Client["Clientes Nativos WS y SSE\nlist_changed Auto-Sync"]
         DOM <--> Store
         Store <--> Client
     end
 
-    subgraph Transport["2. Pasarela de Protocolo Local — 127.0.0.1:3006"]
+    subgraph Transport["2. Pasarela Loopback — 127.0.0.1:3006"]
         WS["WebSocket (/ws, /message)\nSubprotocolo mcp-v1 + Ping cada 20s"]
         SSE["SSE (/sse + POST /message)\nDespacho asíncrono 202 Accepted"]
         Guard["Guardia de Seguridad\nLista blanca Origin + Bearer / ?token="]
     end
 
     subgraph Daemon["3. Capa de Ejecución Nativa — anima (Binario Rust Único)"]
-        RPC["McpDispatcher\n(Ciclo de vida JSON-RPC 2.0)"]
+        RPC["McpDispatcher\nCiclo de vida JSON-RPC 2.0"]
         Registry["Registro Hot-Reload (RwLock)\n+ Watcher notify (Debounce 150ms)"]
         Sandbox["PathSandbox (canonicalize)\n+ CommandGuard (Lista negra Regex)"]
         Tools["Herramientas P0 Integradas\nFS Atómico + Papelera OS + exec_command"]
-        Forge["Entorno Tool Forge\n~/.anima/tools/*.toml + Scripts stdin/stdout"]
+        Forge["Entorno Tool Forge\n~/.anima/tools/*.toml + stdin/stdout"]
 
         RPC --> Registry
         RPC --> Tools
@@ -64,41 +84,43 @@ flowchart LR
     SSE --> Guard
 ```
 
-### Responsabilidades por Capa
+### Diseño por Capas
 
-| Capa | Componente | Responsabilidades Principales | Problemas Resueltos |
-| --- | --- | --- | --- |
-| **Control en Navegador** | `Anima Bridge` (`extension/`) | Automatización DOM web, herramientas `browser_*`, inyección Compacta de instrucciones, escucha de `notifications/tools/list_changed` y activación automática sin parpadeos | Elimina desconexiones SSE al cambiar de pestaña, activación manual de nuevas herramientas y exceso de tokens |
-| **Protocolo Loopback** | `ws://127.0.0.1:3006/ws` y `http://127.0.0.1:3006/sse` | JSON-RPC 2.0 bidireccional (`initialize`, `ping`, `tools/list`, `tools/call`), negociación `mcp-v1`, despacho no bloqueante `202 Accepted` en `POST /message`, `GET /health` | Evita bloqueos entre llamadas concurrentes y bloquea peticiones cross-origin no autorizadas |
-| **Ejecución Nativa** | Binario único Rust `anima` (`daemon/`) | Sandbox de rutas con `canonicalize`, filtro de comandos peligrosos, FS atómico + Unified Diff + papelera nativa, ejecución con grupo de procesos y timeout, `forge_tool` + watcher con debounce de 150ms | Arranque en milisegundos (~6.8 MB), creación dinámica de herramientas sin reinicios y validación segura con respaldo de versión previa |
+| Capa | Componente | Responsabilidades Clave |
+| --- | --- | --- |
+| **Control en Navegador** | `Anima Bridge` (`extension/`) | Automatización DOM web, herramientas `browser_*`, inyección Compacta de instrucciones, escucha de `notifications/tools/list_changed` y activación automática sin parpadeos |
+| **Pasarela Loopback** | `ws://127.0.0.1:3006/ws` y `http://127.0.0.1:3006/sse` | JSON-RPC 2.0 bidireccional (`initialize`, `ping`, `tools/list`, `tools/call`), negociación `mcp-v1`, despacho no bloqueante `202 Accepted` y diagnóstico `GET /health` |
+| **Ejecución Nativa** | `anima` (`daemon/`) | Sandbox de rutas canonizado, filtro de comandos peligrosos, FS atómico + Unified Diff (`similar`) + papelera (`trash`), ejecución por grupo de procesos y validación con respaldo seguro |
 
-### Decisiones de Ingeniería (Núcleo P0)
-
-- **Incluido en P0**: Pasarela loopback dual (WebSocket principal + compatibilidad SSE), registro en memoria `RwLock` con vigilancia OS `notify` (debounce de 150ms), motor de archivos atómico con Unified Diff (`similar`) y papelera del sistema (`trash`), ejecutor sin estado `tokio::process::Command` con `SIGKILL` al grupo de procesos en timeouts, `forge_tool` sobre `python3` / `bash` / `sh` vía `stdin`/`stdout`, persistencia en `~/.anima/` y parche de auto-sincronización en la extensión.
-- **Excluido deliberadamente del núcleo**: DSL Rhai en proceso (alta tasa de errores de sintaxis en LLMs), Wasmtime embebido (añade 15–25 MB al binario e impide generar scripts al vuelo en segundos) y telemetría hardware fija (fácil de generar bajo demanda mediante `forge_tool`).
+> [!NOTE]
+> **Por qué Anima mantiene el núcleo enfocado en P0:**
+> Se omiten deliberadamente **Rhai** (DSL poco común con alta tasa de errores en LLMs), **Wasmtime** (añade 15–25 MB al binario e impide compilar herramientas al vuelo en el chat) y telemetría fija tipo **sysinfo** (trivial de generar en 5 líneas con `forge_tool`). Scripts estándar en `python3` / `bash` / `sh` sobre `stdin`/`stdout` ofrecen máxima fiabilidad al primer intento y latencia de compilación cero.
 
 ---
 
-## Referencia de Herramientas Integradas (10 Herramientas P0)
+## Herramientas Integradas
+
+Las 10 herramientas P0 integradas están estrictamente protegidas por `PathSandbox` y `CommandGuard`.
 
 ### Motor Atómico de Archivos y Papelera
-- **`read_file`**: Lee archivos UTF-8 dentro de `allowed_roots` con soporte para rango de líneas (`start_line`, `end_line`) y límite `max_bytes`; detecta y rechaza archivos binarios.
-- **`write_file`**: Escribe de forma atómica usando archivo temporal `.anima.tmp.<uuid>` + `sync_all()` + `rename()`.
-- **`edit_file`**: Edita archivos mediante coincidencia exacta `old_text` (falla ante ambigüedad salvo `replace_all=true`) o rango de líneas 1-based (`start_line..=end_line`), devolviendo un Unified Diff; soporta vista previa `dry_run: true`.
-- **`list_dir`**: Lista directorios con límite de profundidad (`max_depth` 1–6, hasta 1000 entradas), ordenación por `name`, `size` o `modified`, y filtrado de enlaces simbólicos fuera del sandbox.
-- **`move_file`**: Mueve o renombra archivos/directorios dentro de `allowed_roots` (con guarda `overwrite`).
-- **`delete_file`**: Envía archivos o carpetas a la papelera nativa del sistema operativo por defecto. El borrado físico exige **ambos**: `permanent: true` y `security.allow_permanent_delete = true` en `config.toml`. Nunca permite eliminar un directorio raíz en `allowed_roots`.
 
-### Ejecutor de Comandos Sin Estado
-- **`exec_command`**: Ejecuta comandos con `cwd` validado por el sandbox, `args` opcionales (sin `/bin/sh`), variables `env` y límite `timeout_ms`.
-  - Valida el comando contra `security.blocked_command_patterns` antes de lanzarlo.
-  - En Unix aísla cada proceso hijo en su propio grupo (`setpgid(0, 0)`) y mata el grupo completo (`kill(-pid, SIGKILL)`) al expirar el timeout.
-  - Captura `stdout`, `stderr` y `exit_code`, aplicando truncado seguro UTF-8 (60% inicio / 40% final).
+| Herramienta | Propósito | Características de Seguridad y Ergonomía |
+| --- | --- | --- |
+| `read_file` | Leer texto UTF-8 | Rangos `start_line` / `end_line` (1-based), límite `max_bytes`, rechazo de binarios |
+| `write_file` | Crear o sobrescribir | Archivo temporal `.anima.tmp.<uuid>` + `sync_all()` + `rename()` atómico |
+| `edit_file` | Parches incrementales | Coincidencia exacta `old_text` o rango de líneas; devuelve Unified Diff; soporta `dry_run` |
+| `list_dir` | Listar directorios | `max_depth` (1–6), orden por `name` \| `size` \| `modified`, filtro de enlaces simbólicos |
+| `move_file` | Mover o renombrar | Validación sandbox en origen y destino; guarda `overwrite` |
+| `delete_file` | Borrado seguro | **Papelera OS por defecto**; `permanent: true` exige `allow_permanent_delete = true`; protege raíces |
 
-### Forja de Herramientas y Entorno de Scripts
-- **`forge_tool`**: Crea o actualiza una herramienta MCP dinámica (`name`, `description`, `input_schema`, `runtime`: `python3` / `bash` / `sh`, `code`, `timeout_ms` opcional). Escribe atómicamente el script ejecutable y el manifiesto `.toml` en `~/.anima/tools/`, recarga el registro al instante y envía `notifications/tools/list_changed` a todos los clientes conectados.
-- **`unforge_tool`**: Desinstala una herramienta forjada eliminando su manifiesto y script de `~/.anima/tools/` y notifica el cambio.
-- **`list_forged_tools`**: Lista todas las herramientas dinámicas activas (con `include_code: true` opcional).
+### Ejecutor de Comandos y Tool Forge
+
+| Herramienta | Propósito | Características de Seguridad y Ergonomía |
+| --- | --- | --- |
+| `exec_command` | Ejecutar comandos | `cwd` en sandbox, filtro regex, Unix `setpgid` + `kill(-pid, SIGKILL)` por timeout, truncado 60/40 UTF-8 |
+| `forge_tool` | Crear / actualizar herramientas | Escribe script ejecutable + `.toml` atómicamente, recarga y difunde `notifications/tools/list_changed` |
+| `unforge_tool` | Eliminar herramientas | Borra manifiesto y script de `~/.anima/tools/` y notifica `list_changed` |
+| `list_forged_tools` | Listar herramientas dinámicas | Devuelve entorno, esquema, punto de entrada y código opcional (`include_code: true`) |
 
 ---
 
@@ -106,7 +128,7 @@ flowchart LR
 
 ### 1. Compilar y Ejecutar el Demonio Rust (`anima`)
 
-Requisitos: Toolchain de Rust (`rustc` + `cargo`), `python3` / `bash` / `sh` para herramientas forjadas.
+Requisitos: Toolchain de Rust (`rustc` + `cargo`) y `python3` / `bash` / `sh`.
 
 ```bash
 cd anima/daemon
@@ -123,13 +145,13 @@ cargo build --release
 ./target/release/anima tools list
 ```
 
-Opciones útiles:
-- `anima start --home /ruta/custom --port 3006 --root /ruta/a --root /ruta/b`
-- O define la variable de entorno `ANIMA_HOME=/ruta/custom`.
+> [!TIP]
+> Puedes sobrescribir rutas y puerto en cualquier ejecución:
+> `anima start --home /ruta/custom --port 3006 --root /ruta/a --root /ruta/b` (o definiendo `ANIMA_HOME=/ruta/custom`).
 
-### 2. Compilar y Cargar `Anima Bridge` (Extensión de Chrome)
+### 2. Compilar y Cargar `Anima Bridge` (Extensión Chrome)
 
-Requisitos: Node.js `>= 22.13`, `pnpm`.
+Requisitos: Node.js `>= 22.13` y `pnpm`.
 
 ```bash
 cd anima/extension
@@ -137,24 +159,63 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-1. Abre `chrome://extensions/` en Chrome y activa el **Modo de desarrollador**.
+1. Abre `chrome://extensions/` y activa el **Modo de desarrollador**.
 2. Haz clic en **Cargar descomprimida** y selecciona `anima/extension/dist`.
-3. Abre Gemini, Google AI Studio, ChatGPT o Claude, abre la barra lateral MCP y haz clic en **Connect**.
-   - El transporte predeterminado es **WebSocket** (`ws://127.0.0.1:3006/ws`).
-   - También es totalmente compatible con **SSE** (`http://127.0.0.1:3006/sse`).
+3. Abre Gemini, Google AI Studio, ChatGPT o Claude, abre la barra lateral **MCP** y pulsa **Connect**.
+   - **WebSocket** (`ws://127.0.0.1:3006/ws`) viene preconfigurado por defecto.
+   - **SSE** (`http://127.0.0.1:3006/sse`) también funciona de forma nativa.
 
 ---
 
-## Configuración y Formato de Herramientas Forjadas
+## Tool Forge
 
-### `~/.anima/config.toml`
+Cuando la IA necesita una capacidad especializada durante la conversación, invoca `forge_tool`:
+
+```json
+{
+  "name": "word_count",
+  "description": "Count words and lines in input text",
+  "runtime": "python3",
+  "input_schema": {
+    "type": "object",
+    "properties": { "text": { "type": "string" } },
+    "required": ["text"]
+  },
+  "code": "import json, sys\ndata = json.load(sys.stdin)\ntext = data['text']\nprint(json.dumps({'words': len(text.split()), 'lines': len(text.splitlines())}))"
+}
+```
+
+1. **Persistencia Atómica**: `anima` escribe `~/.anima/tools/word_count.py` (`0755`) y `~/.anima/tools/word_count.toml` mediante `.anima.tmp.<uuid>` + `rename`.
+2. **Validación con Respaldo**: Si un `.toml` editado manualmente es inválido, el registro registra una advertencia y **conserva la versión válida anterior** sin colapsar nunca.
+3. **Sincronización Instantánea**: `anima` difunde `notifications/tools/list_changed` por WebSocket y SSE; `Anima Bridge` actualiza `tools/list` en silencio y activa `word_count` automáticamente sin parpadeos.
+4. **Contrato de Ejecución**: Los argumentos JSON llegan por `stdin` (sin problemas de escape) con `ANIMA_TOOL_NAME` y `ANIMA_TOOLS_DIR` definidos; `stdout` se devuelve como resultado MCP.
+
+---
+
+## Modelo de Seguridad
+
+> [!IMPORTANT]
+> Anima está diseñado para ofrecer autonomía local segura en estaciones de desarrollo:
+
+1. **Enlace exclusivo a loopback**: Escucha únicamente en `127.0.0.1`, aislado de la red local o externa.
+2. **Guardias de Origin y Token**: Solo admite clientes CLI sin `Origin`, `chrome-extension://`, `moz-extension://`, `localhost`, `127.0.0.1` y `allowed_origins` (`403 Forbidden` en otro caso). Con `auth_token` exige `Authorization: Bearer <token>` o `?token=<token>` (`401 Unauthorized`).
+3. **Sandbox de Rutas Canonizado**: Cada lectura resuelve enlaces simbólicos con `fs::canonicalize()`; cada escritura valida el ancestro existente más profundo y rechaza `..` en segmentos inexistentes.
+4. **Papelera por Defecto y Protección de Raíces**: `delete_file` envía a la papelera por defecto y bloquea siempre el borrado de `allowed_roots`.
+5. **Aislamiento por Grupo de Procesos**: Tanto `exec_command` como las herramientas forjadas corren en su propio grupo de procesos Unix; al vencer el timeout se envía `SIGKILL` a todo el grupo.
+
+---
+
+## Configuración y Estructura del Repositorio
+
+<details>
+<summary><strong>Ver referencia completa de <code>~/.anima/config.toml</code></strong></summary>
 
 ```toml
 [server]
 host = "127.0.0.1"
 port = 3006
-auth_token = ""              # Si no está vacío, exige Authorization: Bearer <token> o ?token=<token>
-allowed_origins = []         # Por defecto permite sin Origin, chrome-extension://, moz-extension://, localhost y 127.0.0.1
+auth_token = ""              # Si no está vacío, exige Bearer <token> o ?token=<token>
+allowed_origins = []         # Orígenes adicionales permitidos además de extension/localhost
 
 [security]
 allowed_roots = ["/ruta/a/tu/proyecto"]
@@ -179,45 +240,44 @@ max_timeout_ms = 120000
 allowed_runtimes = ["python3", "bash", "sh"]
 ```
 
-### Contrato de Ejecución en `~/.anima/tools/<name>.toml`
+</details>
 
-- Al invocar una herramienta dinámica vía `tools/call`, `anima` ejecuta `<runtime> <script_path>` dentro del directorio raíz principal con `ANIMA_TOOL_NAME` y `ANIMA_TOOLS_DIR` definidos.
-- Los argumentos JSON se envían por **`stdin`** (evitando problemas de comillas o espacios) y el script devuelve su resultado por **`stdout`**.
-- Se admite tanto `[input_schema]` (tabla TOML) como `input_schema_json` (cadena JSON sin pérdida para esquemas con `null`).
-- Si un `.toml` editado manualmente es inválido, el registro registra una advertencia y **conserva la versión válida anterior** sin interrumpir la sesión ni colapsar el servicio.
+<details>
+<summary><strong>Ver estructura de directorios del proyecto</strong></summary>
 
-Ejemplo `~/.anima/tools/word_count.toml`:
-
-```toml
-name = "word_count"
-description = "Count words in input text"
-runtime = "python3"
-entrypoint = "word_count.py"
-
-[input_schema]
-type = "object"
-required = ["text"]
-
-[input_schema.properties.text]
-type = "string"
+```text
+anima/
+├── assets/
+│   └── anima-banner.jpg      # Banner visual del proyecto
+├── README.md                 # Documentación en inglés (predeterminada)
+├── README.zh-HK.md           # Documentación en chino tradicional
+├── README.es.md              # Documentación en español
+├── daemon/                   # Demonio MCP en Rust (crate: anima)
+│   ├── Cargo.toml
+│   ├── src/
+│   │   ├── config.rs         # ~/.anima/config.toml y resolución de rutas
+│   │   ├── sandbox.rs        # PathSandbox y CommandGuard
+│   │   ├── registry/         # ToolRegistry (RwLock), validación y watcher notify (150ms)
+│   │   ├── tools/            # FS atómico + papelera OS, exec_command, forge_tool
+│   │   ├── mcp/              # Despachador JSON-RPC 2.0 y pasarela Axum WS/SSE
+│   │   ├── util/             # Escritura atómica y truncado UTF-8 cabeza/cola
+│   │   ├── lib.rs
+│   │   └── main.rs           # CLI: start | init | doctor | tools list
+│   └── tests/
+│       └── integration.rs    # Pruebas de sandbox, FS, exec, forge, WS y SSE
+├── extension/                # Extensión Chrome Anima Bridge
+└── scripts/
+    └── verify-e2e.mjs        # Verificación E2E completa (WS + SSE SDK + forge_tool)
 ```
 
----
-
-## Modelo de Seguridad
-
-1. **Enlace exclusivo a loopback**: Escucha solo en `127.0.0.1`, aislado de la red local o externa.
-2. **Guardias de Origin y Token**: Rechaza orígenes web no autorizados (`403 Forbidden`) y soporta autenticación Bearer / `?token=` (`401 Unauthorized`).
-3. **Sandbox de Rutas Canonizado**: Resuelve enlaces simbólicos mediante `fs::canonicalize()` en lecturas y valida el ancestro existente más profundo rechazando `..` en escrituras.
-4. **Papelera por Defecto y Protección de Raíces**: Envía borrados a la papelera del sistema y bloquea el borrado de `allowed_roots`.
-5. **Aislamiento por Grupo de Procesos**: Bloquea comandos destructivos por regex y termina todo el árbol de procesos ante timeouts.
+</details>
 
 ---
 
-## Verificación y Pruebas
+## Verificación
 
 ```bash
-# 1. Pruebas unitarias y de integración en Rust + compilación release
+# 1. Pruebas unitarias y de integración en Rust + binario release
 cd anima/daemon
 cargo test
 cargo build --release
@@ -228,7 +288,7 @@ pnpm type-check
 pnpm test
 pnpm build
 
-# 3. Verificación E2E completa (WS + SSE + forge_tool + list_changed en vivo)
+# 3. Verificación E2E en vivo (WS + SSE + forge_tool + list_changed)
 cd ..
 node scripts/verify-e2e.mjs
 ```
@@ -237,5 +297,5 @@ node scripts/verify-e2e.mjs
 
 ## Licencia y Agradecimientos
 
-- El demonio Rust (`anima/daemon`) y los scripts de verificación (`anima/scripts`) se publican bajo **MIT License**.
+- **Demonio y Scripts** (`anima/daemon`, `anima/scripts`): Publicados bajo **MIT License**.
 - **Anima Bridge (`anima/extension`)**: Extensión Chrome MV3 100% original bajo licencia MIT; ergonomía inspirada en [MCP-SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant) y [MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G).
