@@ -15,11 +15,72 @@ use anima::sandbox::PathSandbox;
 use anima::service::{install_service, status_service, uninstall_service};
 use anima::tools::builtin_definitions;
 
+const LONG_ABOUT: &str = "\
+Anima is a local-first Model Context Protocol (MCP) daemon. It opens your
+workspace to web-based AI chats over a loopback gateway, aggregates external
+stdio MCP servers behind that same gateway, and lets new tools be forged and
+hot-loaded mid-conversation without a restart.
+
+The daemon is one half of the system. The other half is the Anima Bridge
+browser extension, which inserts the tool instructions into the chat page,
+executes the calls the model emits, and feeds results back to it.
+
+WHAT IT SERVES
+  Built-in (13)  atomic filesystem edits with unified diffs, .gitignore-aware
+                 code and file search, a bounded command runner, the tool
+                 forge, and the chat-driven capability request
+  Forged         your own scripts under <home>/tools/*.toml, reloaded about
+                 150ms after they change on disk
+  Upstream       any stdio MCP server listed under [[upstreams]], namespaced
+                 as <name>.<tool> and merged into the same catalogue
+
+HOW IT STAYS SAFE
+  Binds 127.0.0.1 only, so nothing on the LAN can reach it. Requests must
+  carry an allowed Origin, and an optional server.auth_token is enforced on
+  every endpoint. All file and command work is confined to the canonicalised
+  security.allowed_roots, with symlink escapes rejected. Deletes go to the OS
+  trash unless permanent=true AND security.allow_permanent_delete are both
+  set, and an allowed root itself can never be deleted. Capability requests
+  raised from chat stay inert until a human approves them. Every tool call
+  and grant transition is appended to <home>/logs/audit.jsonl.";
+
+const AFTER_LONG_HELP: &str = "\
+ENDPOINTS (default http://127.0.0.1:3006)
+  GET  /health                     status, uptime, and tool counts
+  GET  /ws                         WebSocket JSON-RPC 2.0, subprotocol mcp-v1
+  GET  /sse  +  POST /message      SSE transport with async 202 dispatch
+  GET  /api/tools                  full catalogue (?include_code=true)
+  POST /api/route-tools            BM25 Top-K intent routing
+  GET  /api/grants                 pending capability requests
+  POST /api/grants/{id}/approve    approve one, activating it live
+  POST /api/grants/{id}/deny       reject one
+  GET  /api/audit                  recent audit entries (?limit=N)
+  GET  /api/config                 effective configuration
+
+FILES
+  <home>/config.toml               configuration, written by `anima init`
+  <home>/tools/                    forged manifests (.toml) and scripts
+  <home>/logs/audit.jsonl          append-only audit log
+
+ENVIRONMENT
+  ANIMA_HOME                       overrides the default ~/.anima
+  RUST_LOG                         tracing filter, e.g. RUST_LOG=debug
+
+FIRST RUN
+  anima init --root ~/Projects/my-repo    create config and tools directory
+  anima doctor                            verify roots, runtimes, upstreams
+  anima start                             serve on 127.0.0.1:3006
+
+Then load the Anima Bridge extension, open a supported chat, and press
+Insert Tools. Run `anima <command> --help` for per-command detail.";
+
 #[derive(Parser)]
 #[command(
     name = "anima",
     version,
-    about = "Anima — Local-first Rust MCP daemon giving Web AI local hands, upstream MCP multiplexing, BM25 routing, and hot-reloaded self-forging tools"
+    about = "Anima — local-first Rust MCP daemon: local hands for web AI, upstream MCP multiplexing, BM25 routing, and hot-reloaded self-forging tools",
+    long_about = LONG_ABOUT,
+    after_long_help = AFTER_LONG_HELP
 )]
 struct Cli {
     #[command(subcommand)]
@@ -28,81 +89,183 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Start the Anima HTTP/WebSocket/SSE daemon
+    /// Serve the HTTP, WebSocket, and SSE gateway in the foreground
+    #[command(
+        long_about = "\
+Serve the gateway in the foreground until interrupted.
+
+Binds 127.0.0.1 on the configured port and exposes the WebSocket, SSE, and
+HTTP sidecar endpoints together. On start it loads every forged tool under
+<home>/tools/, connects each enabled [[upstreams]] entry, and begins watching
+the tools directory so edits land within about 150ms without a restart.
+
+Overrides given here apply to this run only; config.toml is not rewritten.
+Use `anima service install` instead to run it in the background at login.",
+        after_help = "\
+EXAMPLES
+  anima start
+  anima start --port 3007 --root ~/Projects/sandbox
+  RUST_LOG=debug anima start"
+    )]
     Start {
-        /// Override Anima home directory (default: $ANIMA_HOME or ~/.anima)
-        #[arg(long)]
+        /// Anima home directory, overriding $ANIMA_HOME and the ~/.anima default
+        #[arg(long, value_name = "DIR")]
         home: Option<PathBuf>,
-        /// Override listening port (default: from config.toml, 3006)
-        #[arg(long)]
+        /// Listening port, overriding server.port from config.toml (default 3006)
+        #[arg(long, value_name = "PORT")]
         port: Option<u16>,
-        /// Override allowed filesystem/exec root directories (repeatable)
-        #[arg(long = "root")]
+        /// Workspace root the tools may touch; repeat for several. Replaces
+        /// security.allowed_roots for this run
+        #[arg(long = "root", value_name = "DIR")]
         roots: Vec<PathBuf>,
     },
-    /// Initialize ~/.anima/config.toml and ~/.anima/tools/
+
+    /// Create the Anima home directory, config.toml, and tools directory
+    #[command(
+        long_about = "\
+Create <home>/config.toml and <home>/tools/ with safe defaults.
+
+The roots you pass become security.allowed_roots: the only directories the
+filesystem tools may read or write, and the only working directories the
+command runner will accept. With no --root the current directory is used,
+so run this from the project you mean to expose, or name it explicitly.
+
+Existing configuration is kept as-is unless --force is given.",
+        after_help = "\
+EXAMPLES
+  anima init --root ~/Projects/app-a --root ~/Projects/app-b
+  anima init --home /tmp/anima-test --root /tmp/scratch
+  anima init --force --root ~/Projects/app-a"
+    )]
     Init {
-        #[arg(long)]
+        /// Anima home directory to create (default: $ANIMA_HOME or ~/.anima)
+        #[arg(long, value_name = "DIR")]
         home: Option<PathBuf>,
-        #[arg(long = "root")]
+        /// Workspace root to allow; repeat for several (default: current directory)
+        #[arg(long = "root", value_name = "DIR")]
         roots: Vec<PathBuf>,
+        /// Overwrite an existing config.toml instead of leaving it untouched
         #[arg(long)]
         force: bool,
     },
-    /// Check configuration, allowed_roots, script runtimes, upstreams, and loaded tools
+
+    /// Diagnose configuration, roots, script runtimes, upstreams, and tools
+    #[command(
+        long_about = "\
+Print what the daemon would actually use, without starting it.
+
+Reports the resolved home and config path, the listen address, whether an
+auth token is set, which allowed_roots survived canonicalisation (an entry
+that does not exist is dropped with a warning), which forge runtimes are
+genuinely present, how many upstreams are configured, and how many built-in
+and forged tools are loaded.
+
+Run this first whenever the extension cannot connect or a tool reports that
+a path escapes the sandbox.",
+        after_help = "\
+EXAMPLES
+  anima doctor
+  anima doctor --home /tmp/anima-test"
+    )]
     Doctor {
-        #[arg(long)]
+        /// Anima home directory to inspect (default: $ANIMA_HOME or ~/.anima)
+        #[arg(long, value_name = "DIR")]
         home: Option<PathBuf>,
     },
-    /// Manage or inspect tools
+
+    /// Inspect the tool catalogue
     Tools {
         #[command(subcommand)]
         action: ToolsCommands,
     },
-    /// Manage background OS autostart service (launchd / systemd --user / Windows Task Scheduler)
+
+    /// Install, inspect, or remove the background autostart service
+    #[command(long_about = "\
+Manage the OS service that starts the daemon at login.
+
+Uses launchd on macOS, systemd --user on Linux, and Task Scheduler on
+Windows. The service runs as your own user with the same allowed_roots you
+pass here, so it is bounded exactly like a foreground `anima start`.")]
     Service {
         #[command(subcommand)]
         action: ServiceCommands,
     },
-    /// View recent tool call and capability authorization audit logs
+
+    /// Print recent entries from the JSONL audit log
+    #[command(
+        long_about = "\
+Print the tail of <home>/logs/audit.jsonl.
+
+Every tool invocation and every capability grant transition is appended
+there as one JSON object per line, recording the tool name, its origin
+(built-in, forged, or upstream), duration, and whether it failed. The same
+data is available over HTTP at GET /api/audit.",
+        after_help = "\
+EXAMPLES
+  anima logs
+  anima logs --limit 100"
+    )]
     Logs {
-        #[arg(long)]
+        /// Anima home directory to read from (default: $ANIMA_HOME or ~/.anima)
+        #[arg(long, value_name = "DIR")]
         home: Option<PathBuf>,
-        #[arg(long, default_value_t = 30)]
+        /// Number of most recent entries to print
+        #[arg(long, value_name = "N", default_value_t = 30)]
         limit: usize,
     },
 }
 
 #[derive(Subcommand)]
 enum ToolsCommands {
-    /// List all built-in and forged dynamic tools
+    /// List built-in, forged, and currently registered tools
+    #[command(long_about = "\
+List the tools the daemon would serve, grouped by origin.
+
+Reads the catalogue straight from disk rather than from a running daemon,
+so it works whether or not one is listening. Upstream tools are not shown
+here because they only exist once their child MCP process is connected; use
+`GET /api/tools` against a running daemon to see those.")]
     List {
-        #[arg(long)]
+        /// Anima home directory to read from (default: $ANIMA_HOME or ~/.anima)
+        #[arg(long, value_name = "DIR")]
         home: Option<PathBuf>,
     },
 }
 
 #[derive(Subcommand)]
 enum ServiceCommands {
-    /// Install & activate user autostart service
+    /// Register the service and start it immediately
+    #[command(after_help = "\
+EXAMPLES
+  anima service install --dry-run --root ~/Projects/app-a
+  anima service install --root ~/Projects/app-a
+  anima service install --port 3007 --root ~/Projects/app-a")]
     Install {
-        #[arg(long)]
+        /// Anima home directory the service should use
+        #[arg(long, value_name = "DIR")]
         home: Option<PathBuf>,
-        #[arg(long)]
+        /// Port the service should listen on (default 3006)
+        #[arg(long, value_name = "PORT")]
         port: Option<u16>,
-        #[arg(long = "root")]
+        /// Workspace root the service may touch; repeat for several
+        #[arg(long = "root", value_name = "DIR")]
         roots: Vec<PathBuf>,
+        /// Print the service definition that would be written, then exit
         #[arg(long)]
         dry_run: bool,
     },
-    /// Uninstall user autostart service
+
+    /// Stop the service and remove its definition
     Uninstall {
+        /// Print what would be removed, then exit without touching anything
         #[arg(long)]
         dry_run: bool,
     },
-    /// Check user autostart service status
+
+    /// Show the installed service definition and whether it is running
     Status {
-        #[arg(long)]
+        /// Anima home directory to inspect (default: $ANIMA_HOME or ~/.anima)
+        #[arg(long, value_name = "DIR")]
         home: Option<PathBuf>,
     },
 }
