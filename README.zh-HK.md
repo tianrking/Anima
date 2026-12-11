@@ -2,12 +2,13 @@
 
 <img src="assets/anima-banner.jpg" alt="Anima — Model Context Protocol Web Bridge & Daemon" width="760" />
 
-<h3>為網頁端 AI 賦予本機雙手、外部 MCP 聚合生態與即時鍛造工具的生命力。</h3>
+<h3>把本地雙手、上游 MCP 生態與自鍛工具，注入瀏覽器裡的 AI。</h3>
 
 <p>
-  <a href="README.md"><img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" /></a>
+  <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
+  <img src="https://img.shields.io/badge/Tests-53%20passing-0f172a?style=flat-square&color=10b981" alt="53 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -18,63 +19,384 @@
 </p>
 
 <p>
-  <a href="#系統架構">系統架構</a> &nbsp;&bull;&nbsp;
-  <a href="#內建核心工具">內建工具</a> &nbsp;&bull;&nbsp;
-  <a href="#快速上手">快速上手</a> &nbsp;&bull;&nbsp;
-  <a href="#外部-mcp-聚合與-bm25-路由">外部 MCP 與 BM25</a> &nbsp;&bull;&nbsp;
-  <a href="#tool-forge-動態工具鍛造">Tool Forge</a> &nbsp;&bull;&nbsp;
-  <a href="#安全模型">安全模型</a> &nbsp;&bull;&nbsp;
-  <a href="#驗證與測試">驗證與測試</a>
+  <a href="#快速開始">快速開始</a> &nbsp;&bull;&nbsp;
+  <a href="#審批模式">審批模式</a> &nbsp;&bull;&nbsp;
+  <a href="#內建工具">工具</a> &nbsp;&bull;&nbsp;
+  <a href="#設定檔">設定</a> &nbsp;&bull;&nbsp;
+  <a href="#上游-mcp-伺服器">上游 MCP</a> &nbsp;&bull;&nbsp;
+  <a href="#工具鍛造tool-forge">工具鍛造</a> &nbsp;&bull;&nbsp;
+  <a href="#安全模型">安全</a> &nbsp;&bull;&nbsp;
+  <a href="#架構">架構</a> &nbsp;&bull;&nbsp;
+  <a href="#疑難排解">排錯</a>
 </p>
 
 </div>
 
 ---
 
-**Anima** 是一個 **100% 原創、全倉庫 MIT 授權**、本機優先的高效能 MCP（Model Context Protocol）平台，由單一靜態 Rust 守護行程（**`anima`**）與極簡 Shadow-DOM 瀏覽器擴充功能（**`Anima Bridge`**）組成。它徹底取代笨重的 `Node Proxy + server-filesystem + desktop-commander` 組合，將網頁端 AI（Gemini、Google AI Studio、ChatGPT、Claude）直接安全地接上你的本機工作區，支援聚合任意外部 `stdio` MCP 伺服器、透過 BM25 精準路由大量工具，並讓 AI 在對話中途現場鍛造與熱掛載新工具。
+**Anima** 讓你瀏覽器分頁裡那個 AI 真正長出本地雙手——讀寫檔案、搜尋程式碼、執行指令——而不用再來回複製貼上。
 
-## 一覽對比矩陣
+它由兩個部分組成，皆採用 MIT 授權：
 
-| 維度 | `MCP-SuperAssistant` | `MCP-SuperAssistant-G` | **Anima (`v0.2`)** |
-| --- | --- | --- | --- |
-| **本機執行架構** | Node.js 代理 + 多個獨立檔案／終端機 MCP 服務 | 依賴 Node.js 本機代理與外部 MCP 服務 | **單一靜態 Rust 二進位**（`anima`），毫秒級冷啟動、零執行期依賴 |
-| **瀏覽器擴充功能** | 原版 MV3 擴充橋接 | 強化多輪對話體驗的 MV3 分支（優化 Gemini / AI Studio） | **100% 原創 Shadow-DOM React MV3 擴充功能**（`Anima Bridge`），僅 25 個 npm 依賴、0 漏洞 |
-| **傳輸協定與保活** | SSE / WebSocket 本機橋接 | SSE / WS + 精簡指令壓縮 | **WS (`mcp-v1`) 主通道 + SSE 備援 + HTTP Sidecar + MV3 `chrome.alarms` 心跳保活** |
-| **內建本機工具引擎** | 仰賴外部 MCP 伺服器 | 仰賴外部 MCP 伺服器 | **內建 13 個 P0 工具**：原子 FS、行切片讀取、`dry_run` Diff 修補、原生回收桶、`.gitignore` 搜碼/尋檔、`SIGKILL` 指令隔離、Tool Forge、`propose_capability` |
-| **熱重載與自生成** | 需重啟代理或手動重整 | 自動勾選新發現的工具 | **`notify` 150ms 防抖 + Tool Forge（`python3`/`bash`/`sh`）+ 推送 `list_changed` 無感自動啟用** |
-| **對話內授權擴展能力** | 不支援 | 不支援 | **兩階段 `propose_capability`**：AI 於對話中提議 `add_root` / `mount_upstream` / `unmount_upstream` / `forge_tool`，使用者點擊側邊欄 **Authorize & Activate** 即刻生效免重啟 |
-| **外部 MCP 與意圖路由** | 依賴外部代理聚合 | 依賴外部代理聚合 | **Rust 守護行程內建 Stdio 多路複用器（`[[upstreams]]`）+ BM25 Top-K 路由器（`POST /api/route-tools`）** |
-| **執行體驗與風控審計** | 單次解析與插入 | 支援大輸出轉附件與多輪單塊 | **14 站點完全解耦註冊架構（Gemini 與 AI Studio 為主戰場）**、**Shadow-DOM 輸入框內嵌 Chip**、**超長結果自動轉 `.txt` 附件上傳**、多呼叫並行合併 `<anima_result>`、提示詞回顯過濾、SPA 防重播、草稿保護、**三段式審批閘門（Manual／可取消 Countdown／Instant）+ JSONL 審計日誌** |
+| | |
+| --- | --- |
+| **`anima`** | 單一靜態 Rust 執行檔。提供回環 MCP 閘道、執行沙箱約束、聚合外部 MCP 伺服器、熱載入你鍛造的工具。無需 Node.js、零執行期依賴、毫秒級冷啟動。 |
+| **`Anima Bridge`** | Shadow-DOM MV3 瀏覽器擴充功能（8 個直接 npm 依賴、0 個漏洞）。把工具說明插入對話、執行模型發出的呼叫、再把結果送回去。 |
+
+**一輪對話實際是這樣流動的：**
+
+```
+你輸入提示詞  →  Bridge 把工具目錄插入對話
+模型回覆 <anima_call name="read_file">{"path":"src/main.rs"}</anima_call>
+Bridge 偵測到  →  審批閘門  →  daemon 在沙箱內執行
+Bridge 把 <anima_result> 插回對話  →  模型繼續
+```
+
+支援 **14 個對話網站**——Gemini 與 Google AI Studio 為一等公民，另有 ChatGPT、Claude、DeepSeek、Grok、Kimi、Qwen、Perplexity、Mistral、OpenRouter、T3 Chat、GitHub Copilot 與 Z.ai。
 
 ---
 
-## 系統架構
+## 快速開始
+
+### 1. 安裝 daemon
+
+**macOS / Linux**（Apple Silicon、Intel、`x86_64`、`ARM64`）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
+```
+
+**Windows**（`x86_64` / `ARM64`，安裝至 `%LOCALAPPDATA%\Anima\bin` 並更新使用者 `PATH`）：
+
+```powershell
+irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
+```
+
+兩個安裝腳本都會以 [Releases](https://github.com/tianrking/Anima/releases/latest) 的 `SHA256SUMS.txt` 驗證下載內容。想自行編譯？見 [從原始碼編譯](#從原始碼編譯)。
+
+### 2. 指定要開放的專案
+
+> [!IMPORTANT]
+> `--root` 就是安全邊界。檔案工具只能讀寫你在此列出的目錄，`exec_command` 的工作目錄也只能落在其中。**不帶 `--root` 時會採用當前目錄**——所以請明確指定專案，不要在家目錄下直接執行 `anima init`。
+
+```bash
+anima init --root ~/Projects/my-app
+anima doctor          # 確認 roots、執行期、上游與工具數量
+anima start           # 服務於 127.0.0.1:3006
+```
+
+想開機自動啟動？執行 `anima service install --root ~/Projects/my-app` 會註冊 launchd / systemd --user / 工作排程器服務。先加 `--dry-run` 可預覽它會寫入什麼。
+
+### 3. 載入瀏覽器擴充功能
+
+| 瀏覽器 | 步驟 |
+| --- | --- |
+| **Chrome / Edge / Brave / Arc** | 從 [Releases](https://github.com/tianrking/Anima/releases/latest) 下載 `anima-bridge-chrome.zip`，解壓縮，開啟 `chrome://extensions/`，啟用**開發人員模式**，點**載入未封裝項目**選擇該資料夾。 |
+| **Firefox**（121+） | 下載 `anima-bridge-firefox.xpi`，開啟 `about:debugging#/runtime/this-firefox`，點**載入臨時附加元件**。 |
+
+### 4. 你的第一次對話
+
+開啟 [Gemini](https://gemini.google.com)（或任一支援站點）。角落會出現浮動的 **Anima** 膠囊，輸入框工具列會出現 **⚡ MCP** 晶片。daemon 連通後圓點轉綠。
+
+點 **Insert Tools**，工具目錄會寫進輸入框——送出之後，直接提出你的需求：
+
+> *讀一下 `src/main.rs`，告訴我 `Doctor` 指令會印出什麼。*
+
+模型發出呼叫，Anima 在沙箱內執行，結果自動流回：
+
+```xml
+<anima_call id="c1" name="read_file">
+{"path": "src/main.rs", "start_line": 180, "end_line": 230}
+</anima_call>
+```
+
+預設情況下**每一次呼叫都會停下來等你在 Activity 分頁按 Approve & Run**。等你信任這套流程之後，再切到[倒數模式](#審批模式)讓它自動執行，但保留隨時取消的餘地。
+
+---
+
+## 審批模式
+
+除非你明確要求，Anima 絕不會在偵測到呼叫的瞬間就執行。**Settings → Approval mode** 決定閘門形態：
+
+| 模式 | 行為 | 什麼時候用 |
+| --- | --- | --- |
+| **Manual**（預設） | 每次呼叫都等你按 **Approve & Run**。 | 剛上手，或在不容有失的倉庫裡工作。 |
+| **Countdown** | 倒數結束後自動執行，期間浮動橫幅持續顯示並可取消。 | 日常工作。既保持流暢，又保留反悔視窗。 |
+| **Instant** | 偵測到就立即執行，沒有反悔餘地。 | 僅限用完即棄的沙箱環境。 |
+
+### 倒數是一道風險階梯，不是統一延遲
+
+| 工具類別 | 延遲 | 工具 |
+| --- | --- | --- |
+| **唯讀** | 立即執行 | `read_file`、`list_dir`、`search_code`、`find_files`、`list_forged_tools` |
+| **寫入類** | `countdownMs`（預設 **3000**） | `write_file`、`edit_file`、`move_file`，以及全部鍛造與上游工具 |
+| **高危** | `highRiskCountdownMs`（預設 **10000**） | `exec_command`、`delete_file`、`forge_tool`、`unforge_tool` |
+
+唯讀工具本來就被路徑沙箱完整兜住，讓你為它們等待純粹是摩擦——若你不同意，可關閉 **Skip countdown for read-only tools**。同一批次一律以最慢成員為準，而且仍然只執行一次、只產生一個 `<anima_result>`。
+
+### 是什麼讓這個反悔視窗名副其實
+
+- **橫幅浮在頁面上**，帶 **Cancel** 與 **Run now**，無論抽屜開或關都看得見，inline chip 另有即時 `⏱` 徽章。看不見的倒數不過是多了幾步的 Instant 模式。
+- **分頁切到背景時倒數暫停。** Chrome 會把背景計時器壓到約一分鐘一次；沒有這一步，反悔視窗就會在無人注視時被耗盡。
+- **切換對話即取消。** 在某個對話偵測到的呼叫，絕不會射進另一個對話。
+- **取消會通知模型**，所以它不會下一輪默默重試同一個呼叫。
+
+### 高危閘門凌駕於模式之上
+
+**Require approval for exec / delete / forge** 預設開啟，且在任何方向上都優先。開啟時，無論你選哪個模式，那四個工具都退回手動點擊——所以切到 Countdown 或 Instant 都無法悄悄削弱它。關閉後，它們會以 `highRiskCountdownMs` 加入倒數階梯。
+
+> [!WARNING]
+> 審批閘門位於擴充功能，而非 daemon。它攔的是**模型**，不是你機器上的其他程式。任何能連到 `127.0.0.1:3006` 的東西都能直接呼叫工具——若你在意這點，請設定 `server.auth_token`。
+
+---
+
+## 內建工具
+
+13 個工具，全部受 `PathSandbox` 與 `CommandGuard` 約束。相對路徑以第一個 allowed root 為基準解析，而且所有列表在任何平台都以 `/` 作為路徑分隔符輸出。
+
+### 檔案系統
+
+| 工具 | 功能 | 關鍵細節 |
+| --- | --- | --- |
+| `read_file` | 讀取 UTF-8 文字檔 | 1-based `start_line` / `end_line` 切片、`max_bytes` 上限、拒絕二進位檔 |
+| `write_file` | 建立或覆寫 | 同級 `.anima.tmp.<uuid>` + `sync_all()` + 原子 rename，崩潰也絕不留下半截檔案 |
+| `edit_file` | 精準修改 | 精確 `old_text` 比對或 1-based 行範圍；回傳 unified diff；`dry_run` 可預覽而不寫入 |
+| `list_dir` | 瀏覽目錄樹 | `max_depth` 1–6、`sort_by` `name` \| `size` \| `modified`、過濾逃出沙箱的符號連結 |
+| `move_file` | 移動或改名 | 來源與目的地皆受沙箱約束；非 `overwrite` 不覆蓋 |
+| `delete_file` | 安全刪除 | **預設進系統回收筒。** `permanent: true` 還需額外開啟 `allow_permanent_delete`；刪除 allowed root 本身一律拒絕 |
+
+### 搜尋
+
+| 工具 | 功能 | 關鍵細節 |
+| --- | --- | --- |
+| `search_code` | 內容搜尋 | 基於 `ignore` + `regex` 並尊重 `.gitignore`；字面或正則、glob 過濾、上下文行數 |
+| `find_files` | 檔名搜尋 | 大小寫不敏感子字串或 `*` / `?` glob，含深度與結果數上限 |
+
+### 執行與自我擴展
+
+| 工具 | 功能 | 關鍵細節 |
+| --- | --- | --- |
+| `exec_command` | 執行受限指令 | 工作目錄必須在 root 內；正則黑名單；逾時連整個行程組一起清除（Unix `setpgid` + `kill(-pid, SIGKILL)`，Windows `taskkill /T /F`）；輸出按 60% 頭 / 40% 尾截斷 |
+| `forge_tool` | 建立或更新工具 | 原子寫入腳本 + `.toml`，重載登錄表，推送 `notifications/tools/list_changed` |
+| `unforge_tool` | 移除鍛造工具 | 從 tools 目錄刪除兩個檔案並推送 `list_changed` |
+| `list_forged_tools` | 檢視鍛造工具 | 回傳執行期、schema、進入點，可選附原始碼（`include_code: true`） |
+| `propose_capability` | 請求更多權限 | 提議 `add_root`、`mount_upstream`、`unmount_upstream` 或 `forge_tool`，交由人類一鍵授權。見[能力授權](#能力授權) |
+
+---
+
+## 設定檔
+
+`anima init` 會寫出 `~/.anima/config.toml`。可用 `--home` 或 `$ANIMA_HOME` 改變位置。完整欄位與預設值如下：
+
+```toml
+upstreams = []
+
+[server]
+host = "127.0.0.1"          # 僅回環；改動此值等於把 daemon 暴露出去
+port = 3006
+auth_token = ""             # 設定後，所有端點都要求它
+allowed_origins = []        # 內建允許清單之外的額外瀏覽器 Origin
+
+[security]
+allowed_roots = ["/path/to/your/project"]   # 沙箱邊界
+allow_permanent_delete = false              # delete_file 要跳過回收筒必須先開這個
+blocked_command_patterns = [                # exec_command 會拒絕的正則
+    '(?i)\brm\s+(-[a-z]*[rf][a-z]*\s+)+(/|~/?)(\s|$|\*)',
+    '(?i)\bmkfs(\.[a-z0-9]+)?\b',
+    '(?i)\bdd\b.*\bof=/dev/',
+    ':\(\)\s*\{\s*:\|:&\s*\};:',
+    '(?i)\b(shutdown|reboot|halt|poweroff)\b',
+    '>\s*/dev/(sd[a-z]|nvme[0-9]+|disk[0-9]+)',
+]
+
+[exec]
+default_timeout_ms = 30000
+max_timeout_ms = 120000     # 單次呼叫的 timeout_ms 會被鉗制到此值
+max_output_bytes = 65536    # stdout 與 stderr 各自截斷到此長度
+
+[forge]
+default_timeout_ms = 30000
+max_timeout_ms = 120000
+allowed_runtimes = ["python3", "python", "bash", "sh", "pwsh", "powershell"]
+```
+
+**欄位說明**
+
+- `allowed_roots` 的每一項都會在啟動時正規化。不存在的項目會被**記錄警告後丟棄**，而不是報錯——執行 `anima doctor` 可看出哪些存活下來。
+- `blocked_command_patterns` 是防手滑的便利措施，**不是安全邊界**。在 shell 之上做正則黑名單先天可繞；真正的邊界是 `allowed_roots` 加上審批閘門。
+- `auth_token` 預設為空，意即本機任何行程都能呼叫 daemon。設定它之後，把同一個值貼進 **Anima Bridge → Settings → Auth Token**。
+- 擴充功能的設定（審批模式、倒數時長、BM25、自動送出）存在擴充功能內，不在此檔。
+
+---
+
+## CLI 參考
+
+每個指令都帶完整說明。`-h` 給一行摘要，`--help` 給完整細節與實例：
+
+```bash
+anima --help              # Anima 提供什麼、端點、檔案佈局、環境變數
+anima start --help        # 每個子指令都有
+```
+
+| 指令 | 用途 |
+| --- | --- |
+| `anima init` | 建立 home 目錄、`config.toml` 與 `tools/`。`--root <DIR>`（可重複）、`--home <DIR>`、`--force` |
+| `anima start` | 前景啟動閘道。`--port <PORT>`、`--root <DIR>`、`--home <DIR>`——覆寫僅對本次執行生效，不會改寫 `config.toml` |
+| `anima doctor` | 不啟動服務，印出 daemon 實際會採用的設定 |
+| `anima tools list` | 列出內建與鍛造工具。它讀磁碟，所以看不到上游工具——那些請用 `GET /api/tools` |
+| `anima logs` | 檢視 JSONL 審計日誌尾端。`--limit <N>`（預設 30） |
+| `anima service install` | 註冊並啟動自動啟動服務。`--dry-run` 只印出定義不寫入 |
+| `anima service status` | 顯示已安裝的定義與執行狀態 |
+| `anima service uninstall` | 停止並移除，同樣支援 `--dry-run` |
+
+**環境變數：** `ANIMA_HOME` 覆寫 `~/.anima` · `RUST_LOG=debug` 開啟詳細追蹤 · `ANIMA_INSTALL_DIR` / `ANIMA_VERSION` 供安裝腳本使用。
+
+### HTTP 端點
+
+| 端點 | 用途 |
+| --- | --- |
+| `GET /health` | 狀態、執行時間與工具數量 |
+| `GET /ws` | WebSocket JSON-RPC 2.0，子協定 `mcp-v1` |
+| `GET /sse` + `POST /message` | SSE 傳輸，非同步 202 派發 |
+| `GET /api/tools` | 完整目錄（`?include_code=true` 可附鍛造原始碼） |
+| `POST /api/route-tools` | BM25 Top-K 意圖路由 |
+| `GET /api/grants` · `POST /api/grants/{id}/approve` \| `/deny` | 能力授權 |
+| `GET /api/audit` | 近期審計記錄（`?limit=N`） |
+| `GET /api/config` | 生效中的設定 |
+
+---
+
+## 上游 MCP 伺服器
+
+任何第三方 `stdio` MCP 伺服器都能併入同一個閘道。加進 `config.toml` 後，其工具會以 `<name>.<tool>` 命名空間出現，上游的 `notifications/tools/list_changed` 事件也會自動轉發。
+
+```toml
+[[upstreams]]
+name = "github"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+enabled = true
+timeout_ms = 30000
+
+[upstreams.env]
+GITHUB_PERSONAL_ACCESS_TOKEN = "ghp_..."
+```
+
+模型也能在對話中用 `propose_capability` 提議掛載——在你批准之前它完全不會生效。見[能力授權](#能力授權)。
+
+---
+
+## BM25 意圖路由
+
+當 daemon 提供 30 個以上的工具時，把每個 schema 都塞進對話會吃掉大量上下文。在 **Settings** 開啟 **BM25 intent routing**（或直接呼叫 `POST /api/route-tools`），Anima 會拿你當前的草稿對工具目錄評分，只注入 Top-K 最相關的工具，外加釘住的核心工具（`read_file`、`edit_file`、`propose_capability`）。
+
+它是教科書式的 Okapi BM25（`k1=1.5`、`b=0.75`），對每個工具合成一篇文件，權重為**工具名 ×3、參數名 ×2、描述 ×1**。分詞器把 ASCII 識別字按 `_`、`-`、`.` 與 camelCase 切開（所以 `search_code` 會產生 `search_code`、`search`、`code`），並對 CJK 發出單字與二元組。
+
+```
+查詢 "delete a file" → delete_file 6.571 · write_file 2.074 · move_file 2.006
+```
+
+> [!NOTE]
+> BM25 是純詞彙比對。內建工具的描述是英文寫的，因此**以其他語言查詢時所有工具都是 0.0 分**，Top-K 會退化成字母順序。在你的工具目錄帶上該語言的描述之前，請關閉路由，或以英文提問。
+
+---
+
+## 工具鍛造（Tool Forge）
+
+當模型需要一個不存在的能力時，它會呼叫 `forge_tool`，新工具在同一輪對話內即刻可用——無需重啟。你也可以手動放入工具；監看器約 150ms 內就會察覺變更。
+
+```bash
+cp examples/tools/*.toml examples/tools/*.py ~/.anima/tools/
+chmod +x ~/.anima/tools/*.py
+```
+
+**[入門鍛造包](examples/tools/README.md)** 附帶 `git_brief`、`sqlite_query`（唯讀）、`http_fetch_json`、`port_check` 與 `sys_info`。
+
+**執行期契約。** 參數以 JSON 經 `stdin` 傳入，環境變數帶有 `ANIMA_TOOL_NAME` 與 `ANIMA_TOOLS_DIR`。腳本寫到 `stdout` 的內容成為 MCP 結果；非零結束碼則轉為帶 `stderr` 的錯誤。允許的執行期為 `python3`、`python`、`bash`、`sh`、`pwsh`、`powershell`。
+
+若你把某個 manifest 改成無效狀態，系統會記錄警告並**保留前一個有效版本**，所以一個筆誤不會讓正常工具下線。
+
+### 能力授權
+
+`propose_capability` 讓模型可以請求它目前沒有的權限——新的工作區根目錄、上游伺服器或鍛造工具。該請求會以 **10 分鐘 TTL 儲存，且在你點擊側邊欄卡片上的 Authorize & Activate 之前完全不起作用**。批准後，daemon 會持久化變更、即時更新沙箱或上游、寫入日誌，並把新工具推送給所有已連線的用戶端。
+
+<details>
+<summary>完整授權時序</summary>
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant LLM as "Web Chat AI"
+    participant Ext as "Anima Bridge"
+    participant User as "你"
+    participant Daemon as "anima (:3006)"
+
+    LLM->>Ext: "<anima_call name='propose_capability'>"
+    Ext->>Daemon: JSON-RPC tools/call
+    Daemon->>Daemon: 驗證並儲存 PendingGrant（10 分鐘 TTL）
+    Daemon-->>Ext: 推送 "notifications/anima/grant_requested"
+    Ext-->>User: 閃動的 "Auth" 徽章 + 授權卡片
+    User->>Ext: 點擊 "Authorize & Activate"
+    Ext->>Daemon: "POST /api/grants/{id}/approve"
+    Daemon->>Daemon: 持久化設定、更新沙箱/上游、寫審計日誌
+    Daemon-->>Ext: 推送 "notifications/tools/list_changed"
+    Ext-->>LLM: 插入 "<anima_result>" 列出已解鎖內容
+    LLM->>Ext: 立刻使用新能力
+```
+
+</details>
+
+---
+
+## 安全模型
+
+Anima 是為開發者工作站上的自主運作而設計的。它實際提供的保證：
+
+| 層級 | 保證 |
+| --- | --- |
+| **網路** | 僅綁定 `127.0.0.1`。區域網路上任何裝置都碰不到。 |
+| **Origin 與 Token** | 只接受無 `Origin` 的 CLI 用戶端、`chrome-extension://`、`moz-extension://`、`localhost`、`127.0.0.1` 以及你的 `allowed_origins`，其餘一律 `403`。設定 `auth_token` 後，所有端點額外要求 `Authorization: Bearer <token>` 或 `?token=`。 |
+| **檔案系統** | 讀取時穿透符號連結做正規化；寫入時對最深的既存祖先正規化並拒絕其餘路徑中的 `..`，因此符號連結與路徑穿越都逃不出 `allowed_roots`。 |
+| **刪除** | 預設進系統回收筒。永久刪除同時需要 `permanent: true` 與 `allow_permanent_delete`。allowed root 本身永遠不可刪。 |
+| **行程** | 逾時的指令在任何平台上都會連同整棵行程樹一起終止。 |
+| **能力** | 對話中提議的擴權在人類批准前完全惰性，並於 10 分鐘後過期。 |
+| **審計** | 每次工具呼叫與授權狀態變更都會追加到 `~/.anima/logs/audit.jsonl`，可用 `anima logs` 或 `GET /api/audit` 查閱。 |
+
+> [!WARNING]
+> **請認清邊界在哪。** `allowed_roots` 由 daemon 強制執行，是真實邊界。審批閘門由擴充功能執行，攔的是**模型**，不是你機器上的其他軟體。`blocked_command_patterns` 是防手滑，不是沙箱。若這台機器上會執行不可信程式碼，請設定 `auth_token`。
+
+---
+
+## 架構
+
+<details>
+<summary>系統圖</summary>
 
 ```mermaid
 flowchart LR
-    subgraph Browser["1. 前端控制層 — Anima Bridge（100% MIT, Shadow DOM）"]
-        DOM["解耦站點註冊表（14 站點）\n核心：Gemini · AI Studio (Chat + /apps)\n獨立模組：ChatGPT · Claude · DeepSeek · Grok · Kimi · Qwen 等"]
-        UI["Shadow DOM 側邊欄 + 輸入框 Chip\nTools · 能力授權卡 · 超長 .txt 自動附件 · 高危審批"]
-        Clients["原生 WS (mcp-v1) 與 SSE 用戶端\n自動啟用未知新工具 · MV3 Alarms 保活"]
+    subgraph Browser["1. 瀏覽器 — Anima Bridge (Shadow DOM, MV3)"]
+        DOM["解耦站點註冊表 (14 站)\n主力: Gemini · AI Studio (Chat + /apps)\n標準: ChatGPT · Claude · DeepSeek · Grok +8"]
+        UI["Shadow DOM 抽屜 + Inline Chip\n工具 · 授權卡 · 倒數橫幅 · 自動 .txt 附件"]
+        Clients["WS (mcp-v1) 與 SSE 用戶端\n自動啟用新工具 · MV3 Alarms 保活"]
         DOM <--> UI <--> Clients
     end
 
-    subgraph Gateway["2. 本機迴環通訊層 — 127.0.0.1:3006"]
+    subgraph Gateway["2. 回環閘道 — 127.0.0.1:3006"]
         WS["WS /ws, /message\n全雙工 mcp-v1"]
-        SSE["SSE /sse + POST /message\n202 Accepted 非同步派發"]
-        API["HTTP Sidecar 介面\n/api/tools · /api/route-tools · /api/grants/* · /api/audit · /api/config"]
-        Guard["安全守衛\nOrigin 白名單 + Bearer / ?token="]
+        SSE["SSE /sse + POST /message\n非同步 202 派發"]
+        API["HTTP 旁路 API\n/api/tools · route-tools · grants · audit · config"]
+        Guard["安全守衛\nOrigin 允許清單 + Bearer / ?token="]
     end
 
-    subgraph Daemon["3. 本機執行層 — anima（單一 Rust 二進位）"]
+    subgraph Daemon["3. 執行層 — anima (單一 Rust 執行檔)"]
         RPC["McpDispatcher\nJSON-RPC 2.0"]
-        Registry["三層註冊表 (RwLock)\nBuilt-in · Forged · Upstream + 150ms 監聽器"]
-        Router["BM25 意圖路由器\nASCII + 中日韓文分詞器"]
+        Registry["三層登錄表 (RwLock)\n內建 · 鍛造 · 上游 + 150ms 監看器"]
+        Router["BM25 意圖路由\nASCII + CJK 分詞"]
         Sandbox["PathSandbox + CommandGuard\ncanonicalize + 正則黑名單"]
-        GrantsAudit["GrantManager + AuditLogger\n兩階段授權 + logs/audit.jsonl"]
-        Core["13 個 P0 工具\n原子 FS · 回收桶 · search_code · exec_command · propose_capability"]
-        Forge["Tool Forge 執行期\n~/.anima/tools/*.toml + stdin/stdout"]
-        Upstreams["外部 Stdio 多路複用器\n[[upstreams]] 子行程聚合"]
+        GrantsAudit["GrantManager + AuditLogger\n兩階段審批 + audit.jsonl"]
+        Core["13 個內建工具\n原子 FS · 回收筒 · search_code · exec_command"]
+        Forge["工具鍛造執行期\ntools/*.toml + stdin/stdout"]
+        Upstreams["上游 Stdio 多工器\n[[upstreams]] 子行程 MCP"]
 
         RPC --> Registry
         RPC --> Core
@@ -83,8 +405,8 @@ flowchart LR
         Core --> Sandbox
         Core --> GrantsAudit
         Forge -->|原子 rename| Registry
-        Upstreams -->|命名空間 & list_changed| Registry
-        GrantsAudit -->|動態 add_root / mount / forge| Registry
+        Upstreams -->|命名空間與 list_changed| Registry
+        GrantsAudit -->|即時 add_root / mount / forge| Registry
         Registry --> Router
         Registry -->|廣播 ToolsChanged| WS
         Registry -->|廣播 ToolsChanged| SSE
@@ -100,252 +422,104 @@ flowchart LR
     API --> Guard
 ```
 
-### Daemon ↔ Extension 對接協議規範
+</details>
 
-| 通訊層 | 方向與用途 | 實際協定與介面 |
+<details>
+<summary>Daemon ↔ 擴充功能契約</summary>
+
+| 通道 | 用途 | 契約 |
 | --- | --- | --- |
-| **`WS /ws`（`mcp-v1`）與 `SSE /sse`** | 雙向 JSON-RPC 2.0 與即時推播 | 處理 `initialize`（`listChanged: true`）、`tools/list`、`tools/call`、`ping`，以及伺服端主動推播 `notifications/tools/list_changed`、`notifications/anima/grant_requested`、`notifications/anima/grant_resolved` |
-| **HTTP Sidecar（`127.0.0.1:3006`）** | 快照、BM25 路由、授權與審計 | `GET /api/tools`、`POST /api/route-tools`、`GET /api/grants`、`POST /api/grants/{id}/approve`、`POST /api/grants/{id}/deny`、`GET /api/audit`、`GET /api/config` |
-| **MV3 擴充內部訊息匯流排** | Background ↔ Content Script (`Sidebar`) | `ANIMA_GET_STATE`、`ANIMA_CALL_TOOL`、`ANIMA_APPROVE_GRANT`、`ANIMA_DENY_GRANT`、`ANIMA_GET_AUDIT`、`ANIMA_ROUTE_TOOLS`，搭配推播 `ANIMA_STATE_UPDATED` 與 `ANIMA_GRANT_EVENT` |
+| **`WS /ws`（`mcp-v1`）與 `SSE /sse`** | 雙向 JSON-RPC 2.0 與即時推送 | `initialize`（`listChanged: true`）、`tools/list`、`tools/call`、`ping`，以及伺服器推送的 `notifications/tools/list_changed`、`notifications/anima/grant_requested`、`notifications/anima/grant_resolved` |
+| **HTTP 旁路** | 快照、路由、授權、審計 | `GET /api/tools`、`POST /api/route-tools`、`GET /api/grants`、`POST /api/grants/{id}/approve\|deny`、`GET /api/audit`、`GET /api/config` |
+| **MV3 執行期匯流排** | Service Worker ↔ Content Script | `ANIMA_GET_STATE`、`ANIMA_CALL_TOOL`、`ANIMA_APPROVE_GRANT`、`ANIMA_DENY_GRANT`、`ANIMA_GET_AUDIT`、`ANIMA_ROUTE_TOOLS`，以及 `ANIMA_STATE_UPDATED` 廣播 |
 
-### 對話驅動兩階段能力授權流程
+</details>
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant LLM as "網頁 AI (Gemini / ChatGPT / Claude)"
-    participant Ext as "Anima Bridge (Content + Background)"
-    participant User as "開發者使用者 (側邊欄授權卡)"
-    participant Daemon as "Anima Rust 守護行程 (:3006)"
+**站點轉接器。** Gemini 與 AI Studio 有專屬轉接器：語系無關的 Material 圖示辨識、摺疊思考區塊剝離、`/apps` 上的 Monaco 編輯器保護，以及跨首輪 URL 遷移（`/app` → `/app/<id>`、`/prompts/new_chat` → `/prompts/<id>`）的輪次追蹤。其餘十二站是共用轉接器之上的宣告式規格，每個僅 14–28 行。
 
-    LLM->>Ext: 輸出 "<anima_call name='propose_capability'>" (add_root / mount_upstream / forge_tool)
-    Ext->>Daemon: JSON-RPC tools/call "propose_capability"
-    Daemon->>Daemon: 校驗並建立 PendingGrant (10 分鐘 TTL)
-    Daemon-->>Ext: 推播 "notifications/anima/grant_requested" (WS / SSE)
-    Ext-->>User: 浮動按鈕閃爍 "Auth" 徽章並展示授權卡片
-    User->>Ext: 點擊 "Authorize & Activate"
-    Ext->>Daemon: "POST /api/grants/{id}/approve" (經 Origin + Bearer Token 校驗)
-    Daemon->>Daemon: 寫入 config.toml / tools/*、即時擴充沙箱或掛載 Upstream、寫入 audit.jsonl
-    Daemon-->>Ext: 推播 "notifications/tools/list_changed" + 回傳 GrantApprovalResult
-    Ext->>Ext: 靜默自動勾選新工具並格式化 "<anima_result>"
-    Ext-->>LLM: 回填解鎖後的目錄路徑與新工具 Schema
-    LLM->>Ext: 下一輪對話即可直接呼叫新能力，全程免重啟
-```
+**大型結果。** 輸出達到 12,000 字元以上時，會透過 `DataTransfer` / 拖放區注入轉為 `.txt` 附件，並在輸入框留下簡短的 `<anima_result_attachment>` 指標。閾值可調。
 
 ---
 
-## 內建核心工具
+## 疑難排解
 
-以下 13 個 P0 內建工具皆受 `PathSandbox` 與 `CommandGuard` 嚴格保護。
-
-### 原子檔案、程式碼檢索與資源回收桶
-
-| 工具 | 用途 | 核心安全與體驗設計 |
-| --- | --- | --- |
-| `read_file` | 讀取 UTF-8 文字檔 | 支援 1-based `start_line` / `end_line` 行切片與 `max_bytes` 限制，自動拒絕二進位檔案 |
-| `write_file` | 建立或覆寫檔案 | 同目錄 `.anima.tmp.<uuid>` + `sync_all()` + 原子 `rename()`，杜絕半截損毀 |
-| `edit_file` | 局部精準修補 | 精確 `old_text` 替換或行號區間替換；回傳 Unified Diff；支援 `dry_run` 預覽 |
-| `list_dir` | 探索目錄結構 | `max_depth`（1–6）、依 `name` \| `size` \| `modified` 排序，過濾越界符號連結 |
-| `move_file` | 搬移或重新命名 | 來源與目的端雙重沙箱校驗；提供 `overwrite` 防覆寫保護 |
-| `delete_file` | 安全刪除 | **預設移入原生資源回收桶**；`permanent: true` 須設定檔雙重放行；永遠拒絕刪除根目錄 |
-| `search_code` | 高速 `.gitignore` 搜碼 | 基於 `ignore` + `regex`；支援字面/正則、glob 過濾、上下文行數與防符號連結逃逸 |
-| `find_files` | 高速 `.gitignore` 尋檔 | 支援子字串或 `*`/`?` 萬用字元比對，受深度與筆數上限約束 |
-
-### 無狀態指令執行器與 Tool Forge
-
-| 工具 | 用途 | 核心安全與體驗設計 |
-| --- | --- | --- |
-| `exec_command` | 執行受控一次性指令 | 沙箱 `cwd`、危險指令正則攔截、Unix `setpgid` + 超時 `kill(-pid, SIGKILL)`、60/40 UTF-8 截斷 |
-| `forge_tool` | 建立／更新動態工具 | 先原子寫入可執行腳本再寫 `.toml` 清單，隨即重載並推送 `notifications/tools/list_changed` |
-| `unforge_tool` | 卸載動態工具 | 移除 `~/.anima/tools/` 下的清單與腳本並同步通知用戶端 |
-| `list_forged_tools` | 檢視目前動態工具 | 列出執行期、Schema、進入點與可選原始碼（`include_code: true`） |
-| `propose_capability` | 申請動態擴展能力 | 提議 `add_root`、`mount_upstream`、`unmount_upstream` 或 `forge_tool`，於 `Anima Bridge` 等待使用者一鍵授權後即時啟用 |
-
----
-
-## 快速上手
-
-### 方案 A — GitHub Releases 一鍵開箱安裝（免 Rust / 免 Node.js 環境）
-
-直接從 **[GitHub Releases](https://github.com/tianrking/Anima/releases/latest)** 取得跨平台預編譯二進位與即裝即用版 Chrome 擴充壓縮包：
-
-**1. 一鍵安裝 `anima` 守護行程（自動校驗 `SHA256SUMS.txt`）：**
-
-macOS（Apple Silicon / Intel）與 Linux（`x86_64` / `ARM64`）：
-```bash
-curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
-```
-
-Windows（`x86_64` / `ARM64` PowerShell — 自動安裝至 `%LOCALAPPDATA%\Anima\bin` 並寫入使用者 `PATH`）：
-```powershell
-irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
-```
-
-**2. 一鍵匯入 `Anima Bridge` 瀏覽器擴充套件（Chrome / Firefox 免編譯）：**
-
-- **Chrome / Edge / Brave / Arc**：從 **[Releases 頁面](https://github.com/tianrking/Anima/releases/latest)** 下載 **`anima-bridge-chrome.zip`** 並解壓，開啟 `chrome://extensions/`、打開 **開發人員模式**、點擊 **載入未封裝項目** 選擇解壓目錄。
-- **Firefox（121+ MV3）**：從 **[Releases 頁面](https://github.com/tianrking/Anima/releases/latest)** 下載 **`anima-bridge-firefox.xpi`**，開啟 `about:debugging#/runtime/this-firefox` 點擊 **載入暫時附加元件** 選擇 `.xpi`（或於 Firefox Developer Edition / Nightly 直接匯入安裝）。
-
----
-
-### 方案 B — 從原始碼編譯（適合開發與二次擴展）
-
-```bash
-# 1. 編譯守護行程
-cd anima/daemon
-cargo build --release --locked
-# 產物路徑：./target/release/anima（Windows 為 .\target\release\anima.exe）
-
-# 2. 編譯 Chrome 與 Firefox 擴充套件
-cd ../extension
-pnpm install --frozen-lockfile
-pnpm build
-# Chrome/Edge/Brave：anima/extension/dist
-# Firefox：          anima/extension/dist-firefox
-```
-
----
-
-### Daemon 完整 CLI 與啟動指令手冊
-
-| 指令與子命令 | 用途與常用參數 |
+| 症狀 | 檢查什麼 |
 | --- | --- |
-| `anima init` | 初始化 `~/.anima/config.toml` 與 `~/.anima/tools/`（`--root <目錄>` 可重複指定多個、`--home <目錄>`、`--force` 覆寫） |
-| `anima start` | 於前景啟動 HTTP/WS/SSE 閘道（`--port 3006`、`--root <目錄>` 臨時指定工作區、`--home <目錄>`） |
-| `anima service install` | 註冊並啟動作業系統開機自啟服務（macOS `launchd` / Linux `systemd --user` / Windows 工作排程器；支援 `--port`、`--root`、`--home`、`--dry-run`） |
-| `anima service status` | 檢查背景服務設定檔路徑、監聽埠與目前運行狀態（`--home <目錄>`） |
-| `anima service uninstall` | 停止並移除系統開機自啟背景服務（支援 `--dry-run`） |
-| `anima doctor` | 診斷 `config.toml`、`allowed_roots`、可用腳本直譯器（`python3`/`pwsh`）、外部 MCP 連線與已載入工具 |
-| `anima tools list` | 列出目前所有內建（`13` 個）、動態鍛造與外部工具（`--home <目錄>`） |
-| `anima logs` | 檢視 `~/.anima/logs/audit.jsonl` 最近審計紀錄（`--limit 30`、`--home <目錄>`） |
+| **圓點一直是灰的，擴充功能顯示斷線** | daemon 起來了嗎？`curl http://127.0.0.1:3006/health`。若你設了 `auth_token`，**Settings → Auth Token** 必須填入同一個值。 |
+| **出現「path escapes allowed_roots」** | 執行 `anima doctor`。啟動時不存在的 root 會被記錄警告後丟棄。重新執行 `anima init --force --root <DIR>`，或讓模型用 `propose_capability` 提議 `add_root`。 |
+| **偵測到工具呼叫卻沒反應** | 打開 **Activity** 分頁——它們多半在等待審批。想讓它們自動進行，切換到 Countdown 模式。 |
+| **重載擴充功能後毫無動靜** | 重新整理對話分頁一次，或點工具列彈窗裡的 **Reconnect**。 |
+| **自動送出從不觸發** | 這是刻意設計：只有在輸入框**為空**時才會送出，已有草稿會留給你檢查。 |
+| **BM25 回傳不相關的工具** | 你是不是在用工具描述沒有涵蓋的語言提問？見[上面的說明](#bm25-意圖路由)。 |
+| **某個鍛造工具不見了** | 無效的 `.toml` 會保留前一版並記錄警告。用 `RUST_LOG=debug anima start` 查看。 |
 
-**環境變數說明**：`ANIMA_HOME`（自訂狀態目錄，預設 `~/.anima`）、`ANIMA_INSTALL_DIR` / `ANIMA_VERSION`（安裝腳本自訂目錄與指定版本）、`RUST_LOG=debug`（輸出詳細除錯日誌）。
+---
 
-**高頻啟動範例（直接複製貼上使用）：**
+## 開發
+
+### 從原始碼編譯
 
 ```bash
-# 1. macOS / Linux — 授權單個或多個專案目錄並前景啟動
-anima init --root ~/Projects/app-a --root ~/Projects/app-b
-anima start
+# Daemon → ./target/release/anima（Windows：.\target\release\anima.exe）
+cd daemon && cargo build --release --locked
 
-# 2. 指定埠號 + 開啟 Debug 日誌（適合除錯與多實例）
-RUST_LOG=debug anima start --port 3007 --root ~/Projects/sandbox
-
-# 3. 預覽或安裝系統開機常駐背景服務（免開終端機視窗，重開機自動運行）
-anima service install --dry-run --root ~/Projects/app-a
-anima service install --root ~/Projects/app-a
-anima service status
+# 擴充功能 → dist/（Chrome、Edge、Brave、Arc）與 dist-firefox/（Firefox）
+cd ../extension && pnpm install --frozen-lockfile && pnpm build
 ```
 
-```powershell
-# Windows (PowerShell) — 初始化工作區、前景啟動或註冊工作排程器常駐服務
-anima init --root C:\Users\you\Projects\my-repo
-anima start
-# 或安裝為開機自動執行的背景排程任務（AnimaDaemon）：
-anima service install --root C:\Users\you\Projects\my-repo
-```
+### 驗證
 
-### 連接瀏覽器並開始對話
-
-1. 確認守護行程已就緒（執行 `anima doctor` 或開啟 `http://127.0.0.1:3006/health`）。
-2. 開啟 **Google Gemini**（`gemini.google.com`）或 **Google AI Studio**（`aistudio.google.com`，同時支援對話模式與 `/apps` Build 模式），亦支援其餘 12 個獨立解耦站點（**ChatGPT**、**Claude**、**DeepSeek**、**Grok**、**Kimi**、**Qwen**、**Perplexity**、**Mistral**、**OpenRouter**、**T3 Chat**、**GitHub Copilot**、**Z.ai**）。點擊輸入框內的 **⚡ MCP** 快捷徽章或右下角 **Anima** 懸浮鈕，點擊 **Insert Tools**（預設連線 `ws://127.0.0.1:3006/ws`）。
-   - Gemini 與 AI Studio 適配層內建跨語系 Material 圖示識別、思考區塊（Thinking / Thought）過濾、`/apps` 右側 Monaco 編輯器防誤寫保護，以及首輪 URL 遷移（`/app` &rarr; `/app/<id>`、`/prompts/new_chat` &rarr; `/prompts/<id>`）對話狀態無縫延續。
-   - 超長輸出（預設 `>= 12,000` 字元）會透過 `DataTransfer` / 拖放區自動轉為 `.txt` 檔案附件上傳，並只在輸入框寫入精簡的 `<anima_result_attachment>` 指標標籤。
-   - **Approval mode**（Settings 內）決定偵測到的呼叫如何進入執行：**Manual**（預設，每個呼叫都要按 **Approve & Run**）、**Countdown**（倒數後自動執行，期間可取消）或 **Instant**（立即執行，沒有反悔餘地）。
-   - **Countdown** 模式是一道風險階梯，而非一刀切的延遲：唯讀工具（`read_file`、`list_dir`、`search_code`、`find_files`、`list_forged_tools`）直接執行；寫入類工具等候 `countdownMs`（預設 `3000`）；高危工具等候 `highRiskCountdownMs`（預設 `10000`）。同一批次一律以最慢成員為準，並且仍然只執行一次、只產生一個 `<anima_result>`。
-   - 倒數橫幅會浮在頁面上並提供 **Cancel** / **Run now**，無論抽屜是否開啟都看得見，inline chip 亦帶有即時 `⏱` 徽章。**分頁切到背景時倒數會暫停**，確保反悔視窗不會在無人注視時被耗盡；切換對話亦會直接取消。取消會回報給模型，因此模型不會默默重試。
-   - 高危指令（`exec_command`、`delete_file`、`forge_tool`、`unforge_tool`）預設仍然在 **Activity** 分頁暫停等待 **Approve & Run / Deny** 人工審批——高危閘門在任何方向上都凌駕於 approval mode 之上，所以切換到 Countdown 或 Instant 都無法悄悄削弱它。
-   - 動態鍛造工具支援在 **Tools** 分頁直接展開腳本原始碼並一鍵 **Unforge Tool**。
-
----
-
-## 外部 MCP 聚合與 BM25 路由
-
-### 外部 Stdio MCP 多路複用器（`[[upstreams]]`）
-
-在 `~/.anima/config.toml` 中掛載任意第三方 `stdio` MCP（如 GitHub、Playwright、Postgres、Context7），全部匯聚到 `127.0.0.1:3006` 同一通道並自動加上 `<name>.<tool>` 命名空間前綴，且支援轉發上游 `notifications/tools/list_changed`：
-
-```toml
-[[upstreams]]
-name = "github"
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-github"]
-enabled = true
-timeout_ms = 30000
-
-[upstreams.env]
-GITHUB_PERSONAL_ACCESS_TOKEN = "ghp_..."
-```
-
-### BM25 意圖路由（`POST /api/route-tools`）
-
-當工具總數超過 30 個以上時，可在 **Anima Bridge → Settings** 開啟 **BM25 intent routing**（或直接呼叫 `POST /api/route-tools`）。插入工具說明前，Anima 會針對目前草稿內容（同時支援英文詞幹與中文分詞）進行毫秒級 BM25 打分排序，僅注入最相關的 Top-K 工具與核心釘選工具，大幅節省上下文 Token。
-
----
-
-## Tool Forge 動態工具鍛造
-
-AI 可於對話中途呼叫 `forge_tool` 即時生成工具，你亦可將內附的 [Starter Forge Pack](examples/tools/README.md) 直接複製到 `~/.anima/tools/` 開箱即用：
+CI 在三系統矩陣（**Ubuntu · macOS · Windows**）上執行：格式檢查、在每個系統上以 `-D warnings` 執行 Clippy、Rust 測試套件、擴充功能的審計/型別檢查/測試/建置，以及完整的跨棧 E2E。本機重現：
 
 ```bash
-cp examples/tools/*.toml examples/tools/*.py ~/.anima/tools/
-chmod +x ~/.anima/tools/*.py
-```
-
-- **Starter Forge Pack** 內含：`git_brief`、`sqlite_query`（唯讀保護）、`http_fetch_json`、`port_check`、`sys_info`。
-- **執行約定**：參數 JSON 透過 `stdin` 傳入並注入 `ANIMA_TOOL_NAME` 與 `ANIMA_TOOLS_DIR` 環境變數；`stdout` 作為工具結果回傳。若手工編輯 `.toml` 失敗，註冊表僅記錄警告並**保留前一版有效工具**。
-
----
-
-## 安全模型
-
-> [!IMPORTANT]
-> Anima 專為開發者工作站的安全本機自治而設計：
-
-1. **僅綁定迴環位址**：預設監聽 `127.0.0.1`，完全隔離區網與外網。
-2. **Origin 與 Token 守衛**：僅放行無 `Origin` 的 CLI 用戶端、`chrome-extension://`、`moz-extension://`、`localhost`、`127.0.0.1` 與自訂 `allowed_origins`（否則回傳 `403`）；可選設定 `auth_token` 強制 Bearer / `?token=` 驗證。
-3. **符號連結規範化沙箱**：讀取皆經 `fs::canonicalize()`，寫入回溯至最深層已存在父目錄並拒絕 `..`。
-4. **預設資源回收桶與根目錄保護**：`delete_file` 預設送至原生資源回收桶，並永遠禁止刪除 `allowed_roots`。
-5. **跨平台行程樹隔離與 UI 風控閘門**：超時子行程跨平台清理完整行程樹（Unix `setpgid` + `kill(-pid, SIGKILL)`；Windows `taskkill /T /F`），且擴充功能預設攔截 `exec_command` / `delete_file` / `forge_tool` / `unforge_tool` 等待確認。
-6. **兩階段能力授權與 JSONL 審計日誌**：對話中提出的擴展請求（`add_root`、`mount_upstream`、`unmount_upstream`、`forge_tool`）在獲得側邊欄授權前不會生效（10 分鐘逾時）；所有工具呼叫與授權異動皆寫入 `~/.anima/logs/audit.jsonl`（可經 `GET /api/audit` 或 `anima logs` 檢視）。
-
----
-
-## 驗證與測試
-
-每次提交皆於 GitHub Actions **Ubuntu · macOS · Windows** 三系統矩陣自動化驗證（涵蓋 `cargo fmt --check`、`cargo clippy -D warnings`、Rust 測試、擴充功能審計／測試／建置與全鏈路 E2E）：
-
-```bash
-# 1. Rust 格式、Clippy 嚴格檢查、單元與整合測試（14 項測試）+ Release 建置
-cd anima/daemon
+cd daemon
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --offline
-cargo build --release --offline
+cargo test                                   # 15 個測試
+cargo build --release
 
-# 2. 瀏覽器擴充功能安全審計、型別檢查、單元測試（18 項測試）與建置
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
-pnpm test
+pnpm test                                    # 38 個測試
 pnpm build
 
-# 3. 跨平台全鏈路 E2E 驗證（macOS / Linux / Windows）
-cd ..
-node scripts/verify-e2e.mjs
+cd .. && node scripts/verify-e2e.mjs         # 8 項跨棧實地檢查
 ```
+
+Clippy 之所以要在三個系統上跑，是因為 `cfg(windows)` 分支與測試專屬目標在別處根本不會被編譯。若你已安裝對應 target，不靠 CI 也能在本機覆蓋：
+
+```bash
+cargo clippy --all-targets --target x86_64-pc-windows-msvc  -- -D warnings
+cargo clippy --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
+```
+
+---
+
+## 橫向對比
+
+| 維度 | `MCP-SuperAssistant` | `MCP-SuperAssistant-G` | **Anima** |
+| --- | --- | --- | --- |
+| **本地執行期** | Node.js proxy + 獨立的 filesystem/shell MCP | Node.js proxy + 外部 MCP | **單一靜態 Rust 執行檔**，零執行期依賴 |
+| **擴充功能** | 原創 MV3 橋接 | 強化多輪的 MV3 分支 | **Shadow-DOM React MV3**，8 個直接 npm 依賴、0 漏洞 |
+| **傳輸** | SSE / WebSocket | SSE / WS + 精簡指令 | **WS（`mcp-v1`）+ SSE 備援 + HTTP 旁路 + MV3 alarms 保活** |
+| **內建工具** | 委派給外部 MCP | 委派給外部 MCP | **13 個原生**：原子 FS、行切片讀取、`dry_run` 編輯、回收筒、`.gitignore` 感知搜尋、行程組 `exec_command` |
+| **熱重載** | 重啟 / 手動刷新 | 自動啟用新發現的工具 | **150ms 監看器 + 工具鍛造 + 即時 `list_changed`** |
+| **能力擴展** | 不支援 | 不支援 | **兩階段 `propose_capability`**，一鍵授權，免重啟 |
+| **上游聚合** | 外部 proxy | 外部 proxy | **內建 Rust stdio 多工器 + BM25 Top-K 路由** |
+| **審批體驗** | 逐次解析與插入 | 大型附件 + 多輪體驗 | **三模式閘門（Manual / 可取消 Countdown / Instant）+ 風險階梯 + JSONL 審計日誌** |
 
 ---
 
 ## 靈感與致謝
 
-雖然 `anima` Rust 守護行程與 `Anima Bridge` 擴充功能皆為從零獨立編寫（全倉庫 MIT 授權），但 Anima 的整體架構與互動思路深深借鏡並受啟發於以下兩個優秀的開源專案：
+`anima` daemon 與 `Anima Bridge` 擴充功能皆為 MIT 授權下從零實作，但其架構與工作流深受兩個開創性專案啟發：
 
-- **[MCP-SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant)**（作者 `srbhptl39`）—— 開創了以瀏覽器擴充功能橋接本機 MCP 服務的範式，並確立了本機迴環 `SSE` / `WebSocket`（`mcp-v1`）傳輸協議與網頁 AI 串接的實作思路。
-- **[MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G)**（作者 `andrewngcanton-gif`）—— 啟發了多輪網頁 AI 對話的實戰體驗設計、精簡指令（Compact）壓縮策略、新發現工具預設自動啟用邏輯，以及針對 Gemini / Google AI Studio 的穩定工作流打磨。
+- **[MCP-SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant)**（作者 `srbhptl39`）—— 開創了「瀏覽器擴充功能橋接本地 MCP」這一範式，以及回環 `SSE` / `WebSocket`（`mcp-v1`）的傳輸約定。
+- **[MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G)**（作者 `andrewngcanton-gif`）—— 啟發了多輪對話體驗、精簡指令裁剪、新發現工具的預設自動啟用，以及打磨過的 Gemini / AI Studio 工作流。
 
 ---
 
 ## 授權
 
-本專案採用 **[MIT License](LICENSE)** 釋出 &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com)。
+**[MIT](LICENSE)** &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com)

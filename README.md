@@ -8,6 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
+  <img src="https://img.shields.io/badge/Tests-53%20passing-0f172a?style=flat-square&color=10b981" alt="53 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -18,63 +19,384 @@
 </p>
 
 <p>
-  <a href="#system-architecture">Architecture</a> &nbsp;&bull;&nbsp;
-  <a href="#built-in-tools">Built-in Tools</a> &nbsp;&bull;&nbsp;
   <a href="#quickstart">Quickstart</a> &nbsp;&bull;&nbsp;
-  <a href="#upstream-mcp--bm25-routing">Upstreams &amp; BM25</a> &nbsp;&bull;&nbsp;
+  <a href="#approval-modes">Approval Modes</a> &nbsp;&bull;&nbsp;
+  <a href="#built-in-tools">Tools</a> &nbsp;&bull;&nbsp;
+  <a href="#configuration">Configuration</a> &nbsp;&bull;&nbsp;
+  <a href="#upstream-mcp-servers">Upstreams</a> &nbsp;&bull;&nbsp;
   <a href="#tool-forge">Tool Forge</a> &nbsp;&bull;&nbsp;
   <a href="#security-model">Security</a> &nbsp;&bull;&nbsp;
-  <a href="#verification">Verification</a>
+  <a href="#architecture">Architecture</a> &nbsp;&bull;&nbsp;
+  <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
 </div>
 
 ---
 
-**Anima** is a 100% original, MIT-licensed, local-first Model Context Protocol (MCP) platform composed of a single-binary Rust daemon (**`anima`**) and a lightweight Shadow-DOM Chrome extension (**`Anima Bridge`**). It replaces the heavyweight `Node Proxy + server-filesystem + desktop-commander` stack with a unified native runtime that connects web AI interfaces (Gemini, Google AI Studio, ChatGPT, Claude) directly to your local workspace, aggregates external `stdio` MCP servers, routes massive tool catalogs via BM25, and lets the AI forge and hot-load new tools mid-conversation.
+**Anima** gives the AI already open in your browser tab real hands on your machine — reading and editing files, searching code, running commands — without pasting anything back and forth.
 
-## At a Glance — Comparison Matrix
+It is two pieces, both MIT licensed:
 
-| Dimension | `MCP-SuperAssistant` | `MCP-SuperAssistant-G` | **Anima (`v0.2`)** |
-| --- | --- | --- | --- |
-| **Local Runtime Stack** | Node.js proxy + separate filesystem/shell MCP servers | Relies on Node.js local proxy + external MCP servers | **Single static Rust binary** (`anima`), millisecond cold start & zero runtime deps |
-| **Browser Extension** | Original MV3 extension bridge | Enhanced multi-turn MV3 fork (Gemini / AI Studio ergonomics) | **100% original Shadow-DOM React MV3 extension** (`Anima Bridge`), 25 npm deps, 0 vulnerabilities |
-| **Transport & Keepalive** | SSE / WebSocket local bridge | SSE / WS + manual / compacted instructions | **WS (`mcp-v1`) primary + SSE fallback + HTTP sidecar + MV3 `chrome.alarms` keepalive** |
-| **Built-in Local Engine** | Delegated to external MCPs | Delegated to external MCPs | **13 P0 tools built in**: Atomic FS, line-slice `read_file`, `dry_run` `edit_file`, OS Trash, `.gitignore`-aware `search_code`/`find_files`, `SIGKILL` process-group `exec_command`, Tool Forge, `propose_capability` |
-| **Hot-Reload & Self-Forging** | Restart / manual refresh | Auto-enables newly seen tools | **`notify` 150ms debounce + Tool Forge (`python3`/`bash`/`sh`) + live `list_changed` auto-enable** |
-| **Chat-Driven Capability Expansion** | Not supported | Not supported | **Two-phase `propose_capability`**: AI proposes `add_root`, `mount_upstream`, `unmount_upstream`, or `forge_tool`; user clicks **Authorize & Activate** in sidebar to unlock live without restarting |
-| **Upstream MCP & Intent Routing** | External proxy aggregation | External proxy aggregation | **Built-in Rust Stdio Multiplexer (`[[upstreams]]`) + BM25 Top-K Router (`POST /api/route-tools`)** |
-| **Execution UX & Safety** | Per-call parsing & insert | Large attachment upload + multi-turn UX | **14 decoupled site adapters (Gemini & AI Studio primary)**, **Shadow-DOM Inline Chip**, **auto `.txt` attachment for oversized outputs**, concurrent batch calls -> single `<anima_result>`, echo scrubbing, SPA anti-replay, draft-guard auto-send, **3-mode Approval Gate (Manual / cancellable Countdown / Instant) + JSONL Audit Log** |
+| | |
+| --- | --- |
+| **`anima`** | A single static Rust binary. Serves a loopback MCP gateway, enforces the sandbox, aggregates external MCP servers, and hot-loads tools you forge. No Node.js, no runtime dependencies, millisecond cold start. |
+| **`Anima Bridge`** | A Shadow-DOM MV3 browser extension (8 direct npm dependencies, 0 vulnerabilities). Inserts tool instructions into the chat, executes the calls the model emits, and feeds results back. |
+
+**How a turn actually flows:**
+
+```
+You type a prompt  →  Bridge inserts the tool catalogue into the chat
+Model replies with <anima_call name="read_file">{"path":"src/main.rs"}</anima_call>
+Bridge sees it  →  approval gate  →  daemon executes inside the sandbox
+Bridge inserts <anima_result> back into the chat  →  model continues
+```
+
+Works on **14 chat sites** — Gemini and Google AI Studio are first-class, plus ChatGPT, Claude, DeepSeek, Grok, Kimi, Qwen, Perplexity, Mistral, OpenRouter, T3 Chat, GitHub Copilot, and Z.ai.
 
 ---
 
-## System Architecture
+## Quickstart
+
+### 1. Install the daemon
+
+**macOS / Linux** (Apple Silicon, Intel, `x86_64`, `ARM64`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
+```
+
+**Windows** (`x86_64` / `ARM64`, installs to `%LOCALAPPDATA%\Anima\bin` and updates your `PATH`):
+
+```powershell
+irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
+```
+
+Both installers verify the download against `SHA256SUMS.txt` from [Releases](https://github.com/tianrking/Anima/releases/latest). Prefer to build it yourself? See [Build from source](#build-from-source).
+
+### 2. Point it at a project
+
+> [!IMPORTANT]
+> `--root` is the security boundary. The filesystem tools can only read and write inside the roots you name here, and `exec_command` can only run with a working directory inside them. **With no `--root`, the current directory is used** — so name the project explicitly rather than running `anima init` from your home directory.
+
+```bash
+anima init --root ~/Projects/my-app
+anima doctor          # confirms roots, runtimes, upstreams, and tool count
+anima start           # serves on 127.0.0.1:3006
+```
+
+Want it running at login instead? `anima service install --root ~/Projects/my-app` registers a launchd / systemd --user / Task Scheduler service. Add `--dry-run` first to see exactly what it would write.
+
+### 3. Load the browser extension
+
+| Browser | Steps |
+| --- | --- |
+| **Chrome / Edge / Brave / Arc** | Download `anima-bridge-chrome.zip` from [Releases](https://github.com/tianrking/Anima/releases/latest), unzip, open `chrome://extensions/`, enable **Developer mode**, click **Load unpacked**, select the folder. |
+| **Firefox** (121+) | Download `anima-bridge-firefox.xpi`, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**. |
+
+### 4. Your first conversation
+
+Open [Gemini](https://gemini.google.com) (or any supported site). You will see a floating **Anima** pill in the corner and an **⚡ MCP** chip in the composer toolbar. The dot is green once the daemon is reachable.
+
+Click **Insert Tools**. The tool catalogue is written into the composer — send it, then just ask for what you want:
+
+> *Read `src/main.rs` and tell me what the `Doctor` command prints.*
+
+The model emits a call, Anima runs it inside the sandbox, and the result flows back automatically:
+
+```xml
+<anima_call id="c1" name="read_file">
+{"path": "src/main.rs", "start_line": 180, "end_line": 230}
+</anima_call>
+```
+
+By default **every call waits for you to click Approve & Run** in the **Activity** tab. Once you trust the setup, switch to [Countdown mode](#approval-modes) so calls run on their own but stay cancellable.
+
+---
+
+## Approval Modes
+
+Anima never runs a tool call the moment it sees one unless you ask it to. **Settings → Approval mode** picks the gate:
+
+| Mode | Behaviour | Use it when |
+| --- | --- | --- |
+| **Manual** *(default)* | Every call waits for an explicit **Approve & Run** click. | Getting started, or working in a repository you cannot afford to have touched. |
+| **Countdown** | Calls run on their own after a cancellable delay, with a floating banner counting down. | Day-to-day work. You keep flow without giving up the undo window. |
+| **Instant** | Calls run the moment they are detected. No undo. | Throwaway sandboxes only. |
+
+### The countdown is a risk ladder, not a flat delay
+
+| Tool class | Delay | Tools |
+| --- | --- | --- |
+| **Read-only** | runs immediately | `read_file`, `list_dir`, `search_code`, `find_files`, `list_forged_tools` |
+| **Mutating** | `countdownMs` (default **3000**) | `write_file`, `edit_file`, `move_file`, all forged and upstream tools |
+| **High-risk** | `highRiskCountdownMs` (default **10000**) | `exec_command`, `delete_file`, `forge_tool`, `unforge_tool` |
+
+Read-only tools are already fully bounded by the path sandbox, so making you wait on them is pure friction — turn that off with **Skip countdown for read-only tools** if you disagree. A batch always waits for its slowest member and still executes once, producing a single `<anima_result>`.
+
+### What makes the undo window real
+
+- **The banner floats over the page** with **Cancel** and **Run now**, whether or not the drawer is open, and the inline chip carries a live `⏱` badge. A countdown you cannot see would just be instant mode with extra steps.
+- **It pauses while the tab is in the background.** Chrome throttles background timers to roughly once a minute; without this the window would be spent where nobody is watching.
+- **Switching conversations cancels it.** A call detected in one thread can never fire into another.
+- **Cancelling tells the model**, so it will not silently retry the same call next turn.
+
+### The high-risk guard outranks the mode
+
+**Require approval for exec / delete / forge** is on by default and wins in every direction. With it on, those four tools fall back to a manual click no matter which mode you pick — so switching to Countdown or Instant can never silently weaken them. Turn it off and they join the countdown ladder at `highRiskCountdownMs`.
+
+> [!WARNING]
+> The approval gate lives in the extension, not in the daemon. It stops the model, not a process on your machine. Anything that can reach `127.0.0.1:3006` can call tools directly — set `server.auth_token` if that matters to you.
+
+---
+
+## Built-in Tools
+
+13 tools, all bounded by `PathSandbox` and `CommandGuard`. Relative paths resolve against the first allowed root, and every listing renders paths with `/` separators on every platform.
+
+### Filesystem
+
+| Tool | What it does | Notable details |
+| --- | --- | --- |
+| `read_file` | Read a UTF-8 text file | 1-based `start_line` / `end_line` slicing, `max_bytes` bound, refuses binaries |
+| `write_file` | Create or overwrite | Sibling `.anima.tmp.<uuid>` + `sync_all()` + atomic rename, so a crash never leaves a half-written file |
+| `edit_file` | Surgical edit | Exact `old_text` match or a 1-based line range; returns a unified diff; `dry_run` previews without writing |
+| `list_dir` | Explore a tree | `max_depth` 1–6, `sort_by` `name` \| `size` \| `modified`, filters symlinks that escape the sandbox |
+| `move_file` | Move or rename | Both ends sandboxed; refuses to clobber unless `overwrite` |
+| `delete_file` | Delete safely | **OS trash by default.** `permanent: true` additionally requires `allow_permanent_delete`; deleting an allowed root itself is always refused |
+
+### Search
+
+| Tool | What it does | Notable details |
+| --- | --- | --- |
+| `search_code` | Content search | `.gitignore`-aware via `ignore` + `regex`; literal or regex, glob filter, context lines |
+| `find_files` | Filename search | Case-insensitive substring or `*` / `?` glob, with depth and result bounds |
+
+### Execution and self-extension
+
+| Tool | What it does | Notable details |
+| --- | --- | --- |
+| `exec_command` | Run a bounded command | Working directory must be inside a root; regex blacklist; on timeout the whole process group dies (Unix `setpgid` + `kill(-pid, SIGKILL)`, Windows `taskkill /T /F`); output truncated 60% head / 40% tail |
+| `forge_tool` | Create or update a tool | Writes script + `.toml` atomically, reloads the registry, pushes `notifications/tools/list_changed` |
+| `unforge_tool` | Remove a forged tool | Deletes both files from the tools directory and pushes `list_changed` |
+| `list_forged_tools` | Inspect forged tools | Returns runtime, schema, entrypoint, and optionally the source (`include_code: true`) |
+| `propose_capability` | Ask for more access | Proposes `add_root`, `mount_upstream`, `unmount_upstream`, or `forge_tool` for one-click human authorization. See [Capability grants](#capability-grants). |
+
+---
+
+## Configuration
+
+`anima init` writes `~/.anima/config.toml`. Override the location with `--home` or `$ANIMA_HOME`. Here is the complete file with its defaults:
+
+```toml
+upstreams = []
+
+[server]
+host = "127.0.0.1"          # loopback only; changing this exposes the daemon
+port = 3006
+auth_token = ""             # when set, every endpoint requires it
+allowed_origins = []        # extra browser Origins beyond the built-in allowlist
+
+[security]
+allowed_roots = ["/path/to/your/project"]   # the sandbox boundary
+allow_permanent_delete = false              # must be true before delete_file can skip the trash
+blocked_command_patterns = [                # regexes refused by exec_command
+    '(?i)\brm\s+(-[a-z]*[rf][a-z]*\s+)+(/|~/?)(\s|$|\*)',
+    '(?i)\bmkfs(\.[a-z0-9]+)?\b',
+    '(?i)\bdd\b.*\bof=/dev/',
+    ':\(\)\s*\{\s*:\|:&\s*\};:',
+    '(?i)\b(shutdown|reboot|halt|poweroff)\b',
+    '>\s*/dev/(sd[a-z]|nvme[0-9]+|disk[0-9]+)',
+]
+
+[exec]
+default_timeout_ms = 30000
+max_timeout_ms = 120000     # per-call timeout_ms is clamped to this
+max_output_bytes = 65536    # stdout and stderr are each truncated to this
+
+[forge]
+default_timeout_ms = 30000
+max_timeout_ms = 120000
+allowed_runtimes = ["python3", "python", "bash", "sh", "pwsh", "powershell"]
+```
+
+**Field notes**
+
+- `allowed_roots` entries are canonicalized at startup. An entry that does not exist is **dropped with a warning**, not an error — run `anima doctor` to see which survived.
+- `blocked_command_patterns` is a convenience guard against typos, **not a security boundary**. A regex denylist over a shell is bypassable by construction; the real boundary is `allowed_roots` plus the approval gate.
+- `auth_token` is empty by default, which means any local process can call the daemon. Set it, then paste the same value into **Anima Bridge → Settings → Auth Token**.
+- Browser extension settings (approval mode, countdown durations, BM25, auto-send) live in the extension, not here.
+
+---
+
+## CLI Reference
+
+Every command carries full documentation. `-h` gives one-line summaries, `--help` gives the detail, including worked examples:
+
+```bash
+anima --help              # what Anima serves, endpoints, file layout, env vars
+anima start --help        # and so on for every subcommand
+```
+
+| Command | Purpose |
+| --- | --- |
+| `anima init` | Create the home directory, `config.toml`, and `tools/`. `--root <DIR>` (repeatable), `--home <DIR>`, `--force` |
+| `anima start` | Serve the gateway in the foreground. `--port <PORT>`, `--root <DIR>`, `--home <DIR>` — overrides apply to the run, they do not rewrite `config.toml` |
+| `anima doctor` | Print what the daemon would actually use, without starting it |
+| `anima tools list` | List built-in and forged tools. Reads from disk, so upstream tools are not shown — use `GET /api/tools` against a running daemon for those |
+| `anima logs` | Tail the JSONL audit log. `--limit <N>` (default 30) |
+| `anima service install` | Register and start the autostart service. `--dry-run` prints the definition without writing it |
+| `anima service status` | Show the installed definition and whether it is running |
+| `anima service uninstall` | Stop and remove it. `--dry-run` supported |
+
+**Environment:** `ANIMA_HOME` overrides `~/.anima` · `RUST_LOG=debug` for verbose tracing · `ANIMA_INSTALL_DIR` / `ANIMA_VERSION` for the installers.
+
+### HTTP endpoints
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health` | Status, uptime, and tool counts |
+| `GET /ws` | WebSocket JSON-RPC 2.0, subprotocol `mcp-v1` |
+| `GET /sse` + `POST /message` | SSE transport with async 202 dispatch |
+| `GET /api/tools` | Full catalogue (`?include_code=true` for forged sources) |
+| `POST /api/route-tools` | BM25 Top-K intent routing |
+| `GET /api/grants` · `POST /api/grants/{id}/approve` \| `/deny` | Capability grants |
+| `GET /api/audit` | Recent audit entries (`?limit=N`) |
+| `GET /api/config` | Effective configuration |
+
+---
+
+## Upstream MCP Servers
+
+Any third-party `stdio` MCP server can be merged into the same gateway. Add it to `config.toml`; its tools appear namespaced as `<name>.<tool>`, and upstream `notifications/tools/list_changed` events are forwarded automatically.
+
+```toml
+[[upstreams]]
+name = "github"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+enabled = true
+timeout_ms = 30000
+
+[upstreams.env]
+GITHUB_PERSONAL_ACCESS_TOKEN = "ghp_..."
+```
+
+The model can also propose one mid-conversation with `propose_capability` — it stays inert until you approve it. See [Capability grants](#capability-grants).
+
+---
+
+## BM25 Intent Routing
+
+Once the daemon serves 30+ tools, injecting every schema into the chat burns a lot of context. Enable **BM25 intent routing** in **Settings** (or call `POST /api/route-tools`) and Anima scores the catalogue against your current draft, injecting only the Top-K most relevant tools plus pinned ones (`read_file`, `edit_file`, `propose_capability`).
+
+It is textbook Okapi BM25 (`k1=1.5`, `b=0.75`) over a synthetic document per tool, weighted **tool name ×3, parameter names ×2, descriptions ×1**. The tokenizer splits ASCII identifiers on `_`, `-`, `.` and camelCase (so `search_code` yields `search_code`, `search`, `code`) and emits CJK unigrams plus bigrams.
+
+```
+query "delete a file" → delete_file 6.571 · write_file 2.074 · move_file 2.006
+```
+
+> [!NOTE]
+> BM25 is lexical matching. Built-in tool descriptions are written in English, so a query in another language scores **0.0 against every tool** and the Top-K degrades to alphabetical order. Keep routing off, or prompt in English, until your catalogue carries descriptions in your language.
+
+---
+
+## Tool Forge
+
+When the model needs a capability that does not exist, it calls `forge_tool` and the new tool is live in the same conversation — no restart. You can also drop tools in by hand; the watcher picks up changes within about 150ms.
+
+```bash
+cp examples/tools/*.toml examples/tools/*.py ~/.anima/tools/
+chmod +x ~/.anima/tools/*.py
+```
+
+The **[Starter Forge Pack](examples/tools/README.md)** ships `git_brief`, `sqlite_query` (read-only), `http_fetch_json`, `port_check`, and `sys_info`.
+
+**Runtime contract.** Arguments arrive as JSON on `stdin`, with `ANIMA_TOOL_NAME` and `ANIMA_TOOLS_DIR` in the environment. Whatever the script writes to `stdout` becomes the MCP result; a non-zero exit turns it into an error carrying `stderr`. Allowed runtimes are `python3`, `python`, `bash`, `sh`, `pwsh`, `powershell`.
+
+A manifest you edit into an invalid state logs a warning and **keeps the previously valid version loaded**, so a typo cannot take a working tool offline.
+
+### Capability grants
+
+`propose_capability` lets the model ask for more than it currently has — a new workspace root, an upstream server, or a forged tool. The request is stored with a **10-minute TTL and does nothing at all** until you click **Authorize & Activate** on the card in the sidebar. On approval the daemon persists the change, updates the sandbox or upstream live, logs it, and pushes the new tools to every connected client.
+
+<details>
+<summary>Full authorization sequence</summary>
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant LLM as "Web Chat AI"
+    participant Ext as "Anima Bridge"
+    participant User as "You"
+    participant Daemon as "anima (:3006)"
+
+    LLM->>Ext: "<anima_call name='propose_capability'>"
+    Ext->>Daemon: JSON-RPC tools/call
+    Daemon->>Daemon: Validate, store PendingGrant (10-min TTL)
+    Daemon-->>Ext: Push "notifications/anima/grant_requested"
+    Ext-->>User: Pulsing "Auth" badge + authorization card
+    User->>Ext: Clicks "Authorize & Activate"
+    Ext->>Daemon: "POST /api/grants/{id}/approve"
+    Daemon->>Daemon: Persist config, update sandbox/upstream, log audit
+    Daemon-->>Ext: Push "notifications/tools/list_changed"
+    Ext-->>LLM: "<anima_result>" listing what was unlocked
+    LLM->>Ext: Uses the new capability immediately
+```
+
+</details>
+
+---
+
+## Security Model
+
+Anima is built for autonomy on a developer workstation. What that actually buys you:
+
+| Layer | Guarantee |
+| --- | --- |
+| **Network** | Binds `127.0.0.1` only. Nothing on your LAN can reach it. |
+| **Origin & token** | Only no-`Origin` CLI clients, `chrome-extension://`, `moz-extension://`, `localhost`, `127.0.0.1`, and your `allowed_origins` are accepted; everything else gets `403`. With `auth_token` set, every endpoint additionally requires `Authorization: Bearer <token>` or `?token=`. |
+| **Filesystem** | Reads canonicalize through symlinks. Writes canonicalize the deepest existing ancestor and reject `..` in the remaining path, so no symlink or traversal escapes `allowed_roots`. |
+| **Deletion** | Routes to the OS trash. Permanent deletion needs both `permanent: true` and `allow_permanent_delete`. An allowed root can never be deleted. |
+| **Processes** | A timed-out command takes its entire process tree with it on every platform. |
+| **Capabilities** | Chat-proposed expansions are inert until a human approves them, and expire after 10 minutes. |
+| **Audit** | Every tool call and grant transition is appended to `~/.anima/logs/audit.jsonl`, readable via `anima logs` or `GET /api/audit`. |
+
+> [!WARNING]
+> **Know where the boundary is.** `allowed_roots` is enforced by the daemon and is a real boundary. The approval gate is enforced by the extension and stops the *model*, not other software on your machine. `blocked_command_patterns` is a typo guard, not a sandbox. If untrusted code runs on this machine, set `auth_token`.
+
+---
+
+## Architecture
+
+<details>
+<summary>System diagram</summary>
 
 ```mermaid
 flowchart LR
-    subgraph Browser["1. Browser Control Layer — Anima Bridge (100% MIT, Shadow DOM)"]
-        DOM["Decoupled Site Registry (14 Sites)\nPrimary: Gemini · AI Studio (Chat + /apps)\nStandard: ChatGPT · Claude · DeepSeek · Grok · Kimi · Qwen +6"]
-        UI["Shadow DOM Drawer + Inline Chip\nTools · Auth Cards · Auto .txt Attach · Risk Gate"]
-        Clients["Native WS (mcp-v1) & SSE Clients\nAuto-Enable Unseen Tools · MV3 Alarms Keepalive"]
+    subgraph Browser["1. Browser — Anima Bridge (Shadow DOM, MV3)"]
+        DOM["Decoupled Site Registry (14 sites)\nPrimary: Gemini · AI Studio (Chat + /apps)\nStandard: ChatGPT · Claude · DeepSeek · Grok +8"]
+        UI["Shadow DOM Drawer + Inline Chip\nTools · Auth Cards · Countdown Banner · Auto .txt Attach"]
+        Clients["WS (mcp-v1) & SSE Clients\nAuto-Enable New Tools · MV3 Alarms Keepalive"]
         DOM <--> UI <--> Clients
     end
 
     subgraph Gateway["2. Loopback Gateway — 127.0.0.1:3006"]
         WS["WS /ws, /message\nFull-Duplex mcp-v1"]
         SSE["SSE /sse + POST /message\nAsync 202 Dispatch"]
-        API["HTTP Sidecar APIs\n/api/tools · /api/route-tools · /api/grants/* · /api/audit · /api/config"]
-        Guard["Security Guard\nOrigin Whitelist + Bearer / ?token="]
+        API["HTTP Sidecar\n/api/tools · route-tools · grants · audit · config"]
+        Guard["Security Guard\nOrigin Allowlist + Bearer / ?token="]
     end
 
-    subgraph Daemon["3. Native Execution Layer — anima (Single Rust Binary)"]
+    subgraph Daemon["3. Execution — anima (single Rust binary)"]
         RPC["McpDispatcher\nJSON-RPC 2.0"]
         Registry["3-Tier Registry (RwLock)\nBuilt-in · Forged · Upstream + 150ms Watcher"]
         Router["BM25 Intent Router\nASCII + CJK Tokenizer"]
-        Sandbox["PathSandbox + CommandGuard\ncanonicalize + Regex Blacklist"]
-        GrantsAudit["GrantManager + AuditLogger\nTwo-Phase Approval + logs/audit.jsonl"]
-        Core["13 P0 Tools\nAtomic FS · OS Trash · search_code · exec_command · propose_capability"]
-        Forge["Tool Forge Runtime\n~/.anima/tools/*.toml + stdin/stdout"]
-        Upstreams["Upstream Stdio Multiplexer\n[[upstreams]] Child MCPs"]
+        Sandbox["PathSandbox + CommandGuard\ncanonicalize + Regex Denylist"]
+        GrantsAudit["GrantManager + AuditLogger\nTwo-Phase Approval + audit.jsonl"]
+        Core["13 Built-in Tools\nAtomic FS · OS Trash · search_code · exec_command"]
+        Forge["Tool Forge Runtime\ntools/*.toml + stdin/stdout"]
+        Upstreams["Upstream Stdio Multiplexer\n[[upstreams]] child MCPs"]
 
         RPC --> Registry
         RPC --> Core
@@ -100,254 +422,104 @@ flowchart LR
     API --> Guard
 ```
 
-### Daemon ↔ Extension Docking Protocol
+</details>
 
-| Channel | Direction & Purpose | Concrete Contract |
+<details>
+<summary>Daemon ↔ extension contract</summary>
+
+| Channel | Purpose | Contract |
 | --- | --- | --- |
-| **`WS /ws` (`mcp-v1`) & `SSE /sse`** | Bidirectional JSON-RPC 2.0 & live push | Handles `initialize` (`listChanged: true`), `tools/list`, `tools/call`, `ping`, plus server-pushed `notifications/tools/list_changed`, `notifications/anima/grant_requested`, and `notifications/anima/grant_resolved` |
-| **HTTP Sidecar (`127.0.0.1:3006`)** | Snapshot, routing, grants, & audit | `GET /api/tools`, `POST /api/route-tools`, `GET /api/grants`, `POST /api/grants/{id}/approve`, `POST /api/grants/{id}/deny`, `GET /api/audit`, `GET /api/config` |
-| **Extension MV3 Runtime Bus** | Service Worker ↔ Content Script (`Sidebar`) | `ANIMA_GET_STATE`, `ANIMA_CALL_TOOL`, `ANIMA_APPROVE_GRANT`, `ANIMA_DENY_GRANT`, `ANIMA_GET_AUDIT`, `ANIMA_ROUTE_TOOLS`, plus push broadcasts `ANIMA_STATE_UPDATED` & `ANIMA_GRANT_EVENT` |
+| **`WS /ws` (`mcp-v1`) & `SSE /sse`** | Bidirectional JSON-RPC 2.0 and live push | `initialize` (`listChanged: true`), `tools/list`, `tools/call`, `ping`, plus server-pushed `notifications/tools/list_changed`, `notifications/anima/grant_requested`, `notifications/anima/grant_resolved` |
+| **HTTP sidecar** | Snapshot, routing, grants, audit | `GET /api/tools`, `POST /api/route-tools`, `GET /api/grants`, `POST /api/grants/{id}/approve\|deny`, `GET /api/audit`, `GET /api/config` |
+| **MV3 runtime bus** | Service worker ↔ content script | `ANIMA_GET_STATE`, `ANIMA_CALL_TOOL`, `ANIMA_APPROVE_GRANT`, `ANIMA_DENY_GRANT`, `ANIMA_GET_AUDIT`, `ANIMA_ROUTE_TOOLS`, plus `ANIMA_STATE_UPDATED` broadcasts |
 
-### Two-Phase Chat-Driven Capability Authorization
+</details>
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant LLM as "Web Chat AI (Gemini / ChatGPT / Claude)"
-    participant Ext as "Anima Bridge (Content + Background)"
-    participant User as "Human Developer (Sidebar Card)"
-    participant Daemon as "Anima Rust Daemon (:3006)"
+**Site adapters.** Gemini and AI Studio have dedicated adapters: locale-agnostic Material icon detection, collapsible thought-block stripping, Monaco editor protection on `/apps`, and turn tracking across first-turn URL migrations (`/app` → `/app/<id>`, `/prompts/new_chat` → `/prompts/<id>`). The other twelve sites are declarative specs over a shared adapter, 14–28 lines each.
 
-    LLM->>Ext: Emits "<anima_call name='propose_capability'>" (add_root / mount_upstream / forge_tool)
-    Ext->>Daemon: JSON-RPC tools/call "propose_capability"
-    Daemon->>Daemon: Validates & stores PendingGrant (10-min TTL)
-    Daemon-->>Ext: Push "notifications/anima/grant_requested" (WS / SSE)
-    Ext-->>User: Shows pulsing "Auth" badge + Authorization Card
-    User->>Ext: Clicks "Authorize & Activate"
-    Ext->>Daemon: "POST /api/grants/{id}/approve" (Origin + Bearer Token verified)
-    Daemon->>Daemon: Persists config.toml / tools/*, updates PathSandbox or Upstream, logs audit.jsonl
-    Daemon-->>Ext: Push "notifications/tools/list_changed" + HTTP GrantApprovalResult
-    Ext->>Ext: Silently auto-enables new/upstream tools & composes "<anima_result>"
-    Ext-->>LLM: Inserts "<anima_result>" listing unlocked root / active tool schemas
-    LLM->>Ext: Next turn calls new capability immediately with zero restarts
-```
+**Large results.** Output at or above 12,000 characters is attached as a `.txt` file via `DataTransfer` / drop-zone injection, leaving a short `<anima_result_attachment>` pointer in the composer. Threshold configurable.
 
 ---
 
-## Built-in Tools
+## Troubleshooting
 
-All 13 built-in P0 tools are strictly bounded by `PathSandbox` and `CommandGuard`.
-
-### Atomic Filesystem, Code Search & OS Trash
-
-| Tool | Purpose | Key Safety & Ergonomic Features |
-| --- | --- | --- |
-| `read_file` | Read UTF-8 text files | 1-based `start_line` / `end_line` slicing, `max_bytes` bounding, binary rejection |
-| `write_file` | Create or overwrite files | Sibling `.anima.tmp.<uuid>` + `sync_all()` + atomic `rename()` |
-| `edit_file` | Surgical incremental edits | Exact `old_text` match or 1-based line range; returns Unified Diff; `dry_run` preview |
-| `list_dir` | Explore directory trees | `max_depth` (1–6), `sort_by` (`name` \| `size` \| `modified`), symlink-escape filtering |
-| `move_file` | Move or rename entries | Both `source` and `destination` sandboxed; `overwrite` guard |
-| `delete_file` | Safe deletion | **OS Trash by default**; `permanent: true` requires `allow_permanent_delete = true`; root deletion blocked |
-| `search_code` | Fast `.gitignore`-aware search | Powered by `ignore` + `regex`; literal/regex, glob filter, context lines, symlink-escape safe |
-| `find_files` | Fast `.gitignore`-aware file finder | Substring or `*`/`?` glob matching with depth/result bounds |
-
-### Stateless Command Runner & Tool Forge
-
-| Tool | Purpose | Key Safety & Ergonomic Features |
-| --- | --- | --- |
-| `exec_command` | Run bounded commands | Sandboxed `cwd`, regex blacklist, Unix `setpgid` + `kill(-pid, SIGKILL)` on timeout, 60/40 UTF-8 truncation |
-| `forge_tool` | Create / update dynamic tools | Writes executable script + `.toml` atomically, reloads registry, broadcasts `notifications/tools/list_changed` |
-| `unforge_tool` | Remove forged tools | Deletes manifest + script inside `~/.anima/tools/` and pushes `list_changed` |
-| `list_forged_tools` | Inspect active forged tools | Returns runtime, schema, entrypoint, and optional source (`include_code: true`) |
-| `propose_capability` | Request live capability expansion | Proposes `add_root`, `mount_upstream`, `unmount_upstream`, or `forge_tool` for one-click human authorization in `Anima Bridge` |
-
----
-
-## Quickstart
-
-### Option A — One-Click Install from GitHub Releases (Zero Rust / Zero Node.js)
-
-Download prebuilt cross-platform binaries and the ready-to-load Chrome extension directly from **[GitHub Releases](https://github.com/tianrking/Anima/releases/latest)**:
-
-**1. Install `anima` daemon (verified via `SHA256SUMS.txt`):**
-
-macOS (Apple Silicon / Intel) & Linux (`x86_64` / `ARM64`):
-```bash
-curl -fsSL https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.sh | bash
-```
-
-Windows (`x86_64` / `ARM64` PowerShell — installs to `%LOCALAPPDATA%\Anima\bin` and updates user `PATH`):
-```powershell
-irm https://raw.githubusercontent.com/tianrking/Anima/main/scripts/install.ps1 | iex
-```
-
-**2. Load `Anima Bridge` Browser Extension (zero build needed):**
-
-- **Chrome / Edge / Brave / Arc**: Download **`anima-bridge-chrome.zip`** from **[Releases](https://github.com/tianrking/Anima/releases/latest)**, unzip it, open `chrome://extensions/`, enable **Developer mode**, and click **Load unpacked**.
-- **Firefox (121+ MV3)**: Download **`anima-bridge-firefox.xpi`** from **[Releases](https://github.com/tianrking/Anima/releases/latest)**, open `about:debugging#/runtime/this-firefox` &rarr; **Load Temporary Add-on** (or install directly in Firefox Developer Edition / Nightly).
-
----
-
-### Option B — Build from Source (For Developers)
-
-```bash
-# 1. Build daemon
-cd anima/daemon
-cargo build --release --locked
-# Binary path: ./target/release/anima (Windows: .\target\release\anima.exe)
-
-# 2. Build Chrome & Firefox extensions
-cd ../extension
-pnpm install --frozen-lockfile
-pnpm build
-# Chrome/Edge/Brave: anima/extension/dist
-# Firefox:           anima/extension/dist-firefox
-```
-
----
-
-### Complete Daemon CLI & Startup Guide
-
-| Command / Subcommand | Purpose & Key Flags |
+| Symptom | What to check |
 | --- | --- |
-| `anima init` | Initialize `~/.anima/config.toml` & `~/.anima/tools/` (`--root <DIR>` repeatable, `--home <DIR>`, `--force`) |
-| `anima start` | Start HTTP/WS/SSE gateway in foreground (`--port 3006`, `--root <DIR>` repeatable, `--home <DIR>`) |
-| `anima service install` | Register & start OS background autostart service (`launchd` / `systemd --user` / Windows Task Scheduler; supports `--port`, `--root`, `--home`, `--dry-run`) |
-| `anima service status` | Show installed service definition, listen address, and active status (`--home <DIR>`) |
-| `anima service uninstall` | Stop and remove the OS background autostart service (`--dry-run`) |
-| `anima doctor` | Inspect `config.toml`, `allowed_roots`, script runtimes (`python3`/`pwsh`), upstream MCPs, and loaded tools |
-| `anima tools list` | List all built-in (`13`), forged, and active registry tools (`--home <DIR>`) |
-| `anima logs` | View recent structured JSONL audit entries (`~/.anima/logs/audit.jsonl`; `--limit 30`, `--home <DIR>`) |
+| **Dot stays grey, extension says disconnected** | Is the daemon up? `curl http://127.0.0.1:3006/health`. If you set `auth_token`, the same value must be in **Settings → Auth Token**. |
+| **"path escapes allowed_roots"** | Run `anima doctor`. A root that did not exist at startup was dropped with a warning. Re-run `anima init --force --root <DIR>` or let the model `propose_capability` an `add_root`. |
+| **Tool calls are detected but nothing happens** | Open the **Activity** tab — they are probably waiting on approval. Switch to Countdown mode if you want them to proceed on their own. |
+| **Nothing happens after reloading the extension** | Refresh the chat tab once, or click **Reconnect** in the toolbar popup. |
+| **Auto-send never fires** | By design it only sends from an **empty** composer; an existing draft is left for you to review. |
+| **BM25 returns irrelevant tools** | Are you prompting in a language your tool descriptions are not written in? See [the note above](#bm25-intent-routing). |
+| **A forged tool stopped appearing** | An invalid `.toml` keeps the previous version loaded and logs a warning. Check `RUST_LOG=debug anima start`. |
 
-**Environment Variables**: `ANIMA_HOME` (override `~/.anima`), `ANIMA_INSTALL_DIR` / `ANIMA_VERSION` (installer overrides), `RUST_LOG=debug` (verbose logs).
+---
 
-**Common Launch Recipes:**
+## Development
+
+### Build from source
 
 ```bash
-# 1. macOS / Linux — Single or multiple workspace roots + foreground start
-anima init --root ~/Projects/app-a --root ~/Projects/app-b
-anima start
+# Daemon → ./target/release/anima (Windows: .\target\release\anima.exe)
+cd daemon && cargo build --release --locked
 
-# 2. Custom port & debug logging (override config.toml temporarily)
-RUST_LOG=debug anima start --port 3007 --root ~/Projects/sandbox
-
-# 3. Preview or install OS autostart background service (launchd / systemd --user)
-anima service install --dry-run --root ~/Projects/app-a
-anima service install --root ~/Projects/app-a
-anima service status
+# Extension → dist/ (Chrome, Edge, Brave, Arc) and dist-firefox/ (Firefox)
+cd ../extension && pnpm install --frozen-lockfile && pnpm build
 ```
 
-```powershell
-# Windows (PowerShell) — Initialize workspace, start in foreground, or register Task Scheduler autostart
-anima init --root C:\Users\you\Projects\my-repo
-anima start
-# Or install background logon task ("AnimaDaemon"):
-anima service install --root C:\Users\you\Projects\my-repo
-```
+### Verification
 
-### Connect Chrome & Start Chatting
-
-1. Verify the daemon is running (`anima doctor` or `curl http://127.0.0.1:3006/health`).
-2. Open **Google Gemini** (`gemini.google.com`) or **Google AI Studio** (`aistudio.google.com`, both Chat & `/apps` Build mode), or any of the 12 additional decoupled Web AI sites (**ChatGPT**, **Claude**, **DeepSeek**, **Grok**, **Kimi**, **Qwen**, **Perplexity**, **Mistral**, **OpenRouter**, **T3 Chat**, **GitHub Copilot**, **Z.ai**). Click either the inline composer chip (**⚡ MCP**) or the floating **Anima** pill and click **Insert Tools** (default connection: `ws://127.0.0.1:3006/ws`).
-   - Gemini & AI Studio adapters use locale-agnostic Material icon detection, strip collapsible thought/reasoning blocks, protect Monaco code editors on `/apps`, and keep active turn tracking across first-turn URL transitions (`/app` &rarr; `/app/<id>`, `/prompts/new_chat` &rarr; `/prompts/<id>`).
-   - When upgrading from an older build, refresh chat tabs that were already open once. Subsequent extension reloads can restore the bridge on supported chat tabs without refreshing the conversation. If a browser does not notify the extension on reload, click **Reconnect** in the Anima toolbar popup.
-   - Auto-send sends results from an empty composer and leaves existing drafts for review.
-   - Oversized tool outputs (`>= 12,000` chars by default) automatically attach as `.txt` files via `DataTransfer` / drop-zone injection with a concise `<anima_result_attachment>` pointer in the chat box.
-   - **Approval mode** (Settings) picks how detected calls reach execution: **Manual** (default, click **Approve & Run** for every call), **Countdown** (auto-run after a cancellable delay), or **Instant** (run immediately, no undo).
-   - **Countdown** mode is a graduated risk ladder, not a flat delay: read-only tools (`read_file`, `list_dir`, `search_code`, `find_files`, `list_forged_tools`) run straight away, mutating tools wait `countdownMs` (default `3000`), and high-risk tools wait `highRiskCountdownMs` (default `10000`). A batch always waits for its slowest member and still executes once into a single `<anima_result>`.
-   - The countdown banner floats over the page with **Cancel** / **Run now** whether or not the drawer is open, and the inline chip carries a live `⏱` badge. It **pauses while the tab is in the background**, so the undo window is never spent where nobody can see it, and it is dropped on conversation switch. Cancelling tells the model, so it will not silently retry.
-   - High-risk calls (`exec_command`, `delete_file`, `forge_tool`, `unforge_tool`) still fall back to 1-click **Approve & Run / Deny** in the **Activity** tab by default — the high-risk guard outranks the approval mode in every direction, so switching to Countdown or Instant can never silently weaken it.
-   - Forged tools show their live script source code in the **Tools** tab with a 1-click **Unforge Tool** action.
-
----
-
-## Upstream MCP & BM25 Routing
-
-### External Stdio MCP Multiplexer (`[[upstreams]]`)
-
-Aggregate any third-party `stdio` MCP server (GitHub, Playwright, Postgres, Context7, etc.) into the same `127.0.0.1:3006` gateway via `~/.anima/config.toml`. Tools are cleanly namespaced as `<name>.<tool>` and forward upstream `notifications/tools/list_changed` events automatically:
-
-```toml
-[[upstreams]]
-name = "github"
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-github"]
-enabled = true
-timeout_ms = 30000
-
-[upstreams.env]
-GITHUB_PERSONAL_ACCESS_TOKEN = "ghp_..."
-```
-
-### BM25 Intent Routing (`POST /api/route-tools`)
-
-When your daemon hosts 30+ built-in, forged, and upstream tools, enable **BM25 intent routing** in **Anima Bridge → Settings** (or call `POST /api/route-tools` directly). Before inserting tool instructions, Anima scores tool names, descriptions, and schema parameters against your current prompt (supporting both English and CJK tokenization) and injects only the Top-K most relevant tools alongside pinned core tools.
-
----
-
-## Tool Forge
-
-When the AI needs a specialized capability mid-conversation, it calls `forge_tool` (or you can drop any pair from the [Starter Forge Pack](examples/tools/README.md) into `~/.anima/tools/`):
+CI runs on a 3-OS matrix (**Ubuntu · macOS · Windows**): formatting, Clippy with `-D warnings` on every OS, the Rust suite, the extension audit/type-check/test/build, and the full cross-stack E2E. To reproduce it locally:
 
 ```bash
-cp examples/tools/*.toml examples/tools/*.py ~/.anima/tools/
-chmod +x ~/.anima/tools/*.py
-```
-
-- **Starter Forge Pack** includes: `git_brief`, `sqlite_query` (read-only), `http_fetch_json`, `port_check`, and `sys_info`.
-- **Runtime Contract**: JSON arguments are piped to `stdin` with `ANIMA_TOOL_NAME` and `ANIMA_TOOLS_DIR` set; `stdout` is returned as the MCP result. Invalid manual `.toml` edits log a warning and **preserve the previous valid tool**.
-
----
-
-## Security Model
-
-> [!IMPORTANT]
-> Anima is engineered for safe local autonomy on developer workstations:
-
-1. **Loopback-Only Binding**: Binds `127.0.0.1` by default, isolating all ports from LAN or external networks.
-2. **Origin & Token Guards**: Permits only no-`Origin` CLI clients, `chrome-extension://`, `moz-extension://`, `localhost`, `127.0.0.1`, and `allowed_origins` (`403 Forbidden` otherwise). Optional `auth_token` enforces `Authorization: Bearer <token>` or `?token=<token>`.
-3. **Canonicalized Path Sandbox**: Resolves symlinks via `fs::canonicalize()` on reads and deepest-existing-ancestor canonicalization + `..` rejection on writes.
-4. **Trash-First Deletion & Root Protection**: `delete_file` routes to OS trash by default and refuses deleting configured `allowed_roots`.
-5. **Process-Tree Isolation & UI Risk Gate**: Timed-out subprocesses terminate cleanly across platforms (Unix `setpgid` + `kill(-pid, SIGKILL)`; Windows `taskkill /T /F`), and `Anima Bridge` gates `exec_command` / `delete_file` / `forge_tool` / `unforge_tool` for interactive approval by default.
-6. **Two-Phase Capability Grants & JSONL Audit Log**: Chat-proposed expansions (`add_root`, `mount_upstream`, `unmount_upstream`, `forge_tool`) stay inert with a 10-minute TTL until approved in the sidebar UI; every tool invocation and grant transition is recorded to `~/.anima/logs/audit.jsonl` (queryable via `GET /api/audit` or `anima logs`).
-
----
-
-## Verification
-
-Every commit runs on a 3-OS GitHub Actions CI matrix (**Ubuntu · macOS · Windows** covering `cargo fmt --check`, `cargo clippy -D warnings`, Rust tests, extension audit/tests/build, and full cross-stack E2E):
-
-```bash
-# 1. Rust formatting, Clippy, unit & integration tests (14 tests) + release build
-cd anima/daemon
+cd daemon
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --offline
-cargo build --release --offline
+cargo test                                   # 15 tests
+cargo build --release
 
-# 2. Extension security audit, type-check, unit tests (18 tests), and production bundle
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
-pnpm test
+pnpm test                                    # 38 tests
 pnpm build
 
-# 3. Cross-stack live E2E verification (macOS / Linux / Windows)
-cd ..
-node scripts/verify-e2e.mjs
+cd .. && node scripts/verify-e2e.mjs         # 8 live cross-stack checks
 ```
+
+Clippy runs on all three operating systems because `cfg(windows)` branches and test-only targets compile nowhere else. If you have the targets installed, you can cover that locally without CI:
+
+```bash
+cargo clippy --all-targets --target x86_64-pc-windows-msvc  -- -D warnings
+cargo clippy --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
+```
+
+---
+
+## How Anima Compares
+
+| Dimension | `MCP-SuperAssistant` | `MCP-SuperAssistant-G` | **Anima** |
+| --- | --- | --- | --- |
+| **Local runtime** | Node.js proxy + separate filesystem/shell MCP servers | Node.js proxy + external MCP servers | **Single static Rust binary**, zero runtime dependencies |
+| **Extension** | Original MV3 bridge | Enhanced multi-turn MV3 fork | **Shadow-DOM React MV3**, 8 direct npm deps, 0 vulnerabilities |
+| **Transport** | SSE / WebSocket | SSE / WS + compacted instructions | **WS (`mcp-v1`) + SSE fallback + HTTP sidecar + MV3 alarms keepalive** |
+| **Built-in tools** | Delegated to external MCPs | Delegated to external MCPs | **13 native**: atomic FS, line-slice reads, `dry_run` edits, OS trash, `.gitignore`-aware search, process-group `exec_command` |
+| **Hot reload** | Restart / manual refresh | Auto-enables newly seen tools | **150ms watcher + Tool Forge + live `list_changed`** |
+| **Capability expansion** | Not supported | Not supported | **Two-phase `propose_capability`** with one-click authorization, no restart |
+| **Upstream aggregation** | External proxy | External proxy | **Built-in Rust stdio multiplexer + BM25 Top-K router** |
+| **Approval UX** | Per-call parsing and insert | Large attachments + multi-turn UX | **3-mode gate (Manual / cancellable Countdown / Instant) + graduated risk ladder + JSONL audit log** |
 
 ---
 
 ## Inspiration & Acknowledgments
 
-While both the `anima` Rust daemon and `Anima Bridge` extension are implemented 100% from scratch under the MIT License, Anima's architecture and workflow ideas were deeply inspired by two pioneering open-source projects:
+Both the `anima` daemon and the `Anima Bridge` extension are implemented from scratch under the MIT License, but the architecture and workflow owe a great deal to two pioneering projects:
 
-- **[MCP-SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant)** (by `srbhptl39`) — Pioneered the browser-extension-to-local-MCP bridge paradigm and local loopback `SSE` / `WebSocket` (`mcp-v1`) transport conventions for connecting Web AI interfaces to local tools.
-- **[MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G)** (by `andrewngcanton-gif`) — Inspired practical multi-turn Web AI ergonomics, compact tool instruction pruning, default auto-enablement of newly discovered tools, and refined Gemini / Google AI Studio workflows.
+- **[MCP-SuperAssistant](https://github.com/srbhptl39/MCP-SuperAssistant)** by `srbhptl39` — pioneered the browser-extension-to-local-MCP bridge paradigm and the loopback `SSE` / `WebSocket` (`mcp-v1`) transport conventions.
+- **[MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G)** by `andrewngcanton-gif` — inspired the multi-turn ergonomics, compact instruction pruning, default auto-enablement of newly discovered tools, and the refined Gemini / AI Studio workflows.
 
 ---
 
 ## License
 
-Licensed under the **[MIT License](LICENSE)** &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com).
+**[MIT](LICENSE)** &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com)
