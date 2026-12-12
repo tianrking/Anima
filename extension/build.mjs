@@ -80,9 +80,19 @@ await build({
 // 4. Copy manifest.json and icons for Chrome / Edge / Brave
 fs.cpSync(publicDir, distDir, { recursive: true });
 
+// package.json is the single source of truth for the version, so a release
+// can never ship a manifest that disagrees with the package it was built from.
+const chromeManifestPath = path.join(distDir, 'manifest.json');
+const { version } = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const stampedManifest = {
+  ...JSON.parse(fs.readFileSync(chromeManifestPath, 'utf8')),
+  version,
+};
+fs.writeFileSync(chromeManifestPath, `${JSON.stringify(stampedManifest, null, 2)}\n`, 'utf8');
+
 // 5. Generate Firefox MV3 bundle in dist-firefox/
 fs.cpSync(distDir, firefoxDistDir, { recursive: true });
-const chromeManifest = JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.json'), 'utf8'));
+const chromeManifest = JSON.parse(fs.readFileSync(chromeManifestPath, 'utf8'));
 const firefoxManifest = toFirefoxManifest(chromeManifest);
 fs.writeFileSync(
   path.join(firefoxDistDir, 'manifest.json'),

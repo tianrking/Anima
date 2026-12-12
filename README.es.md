@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-53%20passing-0f172a?style=flat-square&color=10b981" alt="53 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-60%20passing-0f172a?style=flat-square&color=10b981" alt="60 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -73,7 +73,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # o ~/.bashrc
 exec $SHELL
 ```
 
-Antepón `ANIMA_INSTALL_DIR=/usr/local/bin` para instalar en una ruta que ya esté en el `PATH`, o `ANIMA_VERSION=v0.2.1` para fijar una versión concreta.
+Antepón `ANIMA_INSTALL_DIR=/usr/local/bin` para instalar en una ruta que ya esté en el `PATH`, o `ANIMA_VERSION=v0.2.2` para fijar una versión concreta.
 
 **Windows** (`x86_64` / `ARM64`, instala en `%LOCALAPPDATA%\Anima\bin` y actualiza tu `PATH`):
 
@@ -93,6 +93,8 @@ anima init --root ~/Proyectos/mi-app
 anima doctor          # confirma raíces, runtimes, upstreams y número de herramientas
 anima start           # sirve en 127.0.0.1:3006
 ```
+
+`start` se ejecuta en primer plano. Desde otra terminal, `anima status` muestra qué se está ejecutando, `anima restart` recoge un binario o una configuración nuevos y `anima stop` libera el puerto. Arrancar un segundo daemon en un puerto ya ocupado te dice qué proceso lo retiene, en lugar de fallar con un escueto `Address already in use`.
 
 ¿Lo quieres al iniciar sesión? `anima service install --root ~/Proyectos/mi-app` registra un servicio launchd / systemd --user / Programador de tareas. Añade `--dry-run` primero para ver exactamente qué escribiría.
 
@@ -251,6 +253,9 @@ anima start --help        # y así para cada subcomando
 | --- | --- |
 | `anima init` | Crea el directorio home, `config.toml` y `tools/`. `--root <DIR>` (repetible), `--home <DIR>`, `--force` |
 | `anima start` | Sirve la pasarela en primer plano. `--port`, `--root`, `--home` — las anulaciones aplican a la ejecución, no reescriben `config.toml` |
+| `anima status` | Qué se está ejecutando: versión, pid, tiempo activo, número de herramientas y sesiones del navegador conectadas. `--json` para el documento de salud en crudo. Sale con `1` si no hay nada ejecutándose, para poder usarlo en un script |
+| `anima stop` | Detiene el daemon en ejecución y espera a que se libere el puerto. `--timeout <SECS>` (por defecto 10), `--force` para matarlo si no sale |
+| `anima restart` | `stop` y luego `start`, esperando en medio a que el puerto quede libre. Acepta las mismas anulaciones `--port` / `--root` / `--home` que `start` |
 | `anima doctor` | Imprime lo que el daemon usaría realmente, sin arrancarlo |
 | `anima tools list` | Lista herramientas integradas y forjadas. Lee del disco, así que no muestra las upstream — para esas usa `GET /api/tools` |
 | `anima logs` | Muestra el final del log de auditoría JSONL. `--limit <N>` (por defecto 30) |

@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -10,6 +11,7 @@ use anima::build_runtime;
 use anima::config::{
     config_file_path, init_home, load_or_init, logs_dir_path, resolve_home, tools_dir_path,
 };
+use anima::process;
 use anima::registry::ToolRegistry;
 use anima::sandbox::PathSandbox;
 use anima::service::{install_service, status_service, uninstall_service};
@@ -61,6 +63,7 @@ FILES
   <home>/config.toml               configuration, written by `anima init`
   <home>/tools/                    forged manifests (.toml) and scripts
   <home>/logs/audit.jsonl          append-only audit log
+  <home>/anima.pid                 pid and bind address of the running daemon
 
 ENVIRONMENT
   ANIMA_HOME                       overrides the default ~/.anima
@@ -70,6 +73,15 @@ FIRST RUN
   anima init --root ~/Projects/my-repo    create config and tools directory
   anima doctor                            verify roots, runtimes, upstreams
   anima start                             serve on 127.0.0.1:3006
+
+RUNNING DAEMON
+  anima status                            what is running, and what it serves
+  anima restart                           stop it and start again
+  anima stop                              stop it and free the port
+  anima logs                              recent tool calls and grants
+
+`status` exits 0 when a daemon is running and 1 when none is, so it can gate
+a shell script. For a daemon that starts at login, see `anima service --help`.
 
 Then load the Anima Bridge extension, open a supported chat, and press
 Insert Tools. Run `anima <command> --help` for per-command detail.";
@@ -213,6 +225,106 @@ EXAMPLES
         #[arg(long, value_name = "N", default_value_t = 30)]
         limit: usize,
     },
+
+    /// Report whether a daemon is running, and what it is serving
+    #[command(
+        long_about = "\
+Report the state of the daemon for this home directory.
+
+Asks the running process directly over GET /health, which is authoritative:
+it answers with the version actually running, its pid, how long it has been
+up, how many tools it serves, and how many browser sessions are attached.
+When nothing answers, the pid file is consulted so a wedged process is still
+reported rather than silently missed, and a pid file left behind by a crash
+is reported as stale instead of being believed.
+
+Exit status is 0 when a daemon is running and 1 when none is, so it can gate
+a shell script.",
+        after_help = "\
+EXAMPLES
+  anima status
+  anima status --json
+  anima status --home /tmp/anima-test"
+    )]
+    Status {
+        /// Anima home directory to inspect (default: $ANIMA_HOME or ~/.anima)
+        #[arg(long, value_name = "DIR")]
+        home: Option<PathBuf>,
+        /// Print the raw health document instead of a summary
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Stop the running daemon
+    #[command(
+        long_about = "\
+Ask the running daemon to shut down, and wait until it is gone.
+
+Sends a graceful termination signal (SIGTERM, or taskkill on Windows) so the
+daemon can close browser sessions, stop its upstream MCP children, and flush
+the audit log before exiting. If it has not exited within --timeout, nothing
+is escalated unless you pass --force.
+
+A pid file left behind by a crashed daemon is cleaned up rather than treated
+as a running process.",
+        after_help = "\
+NOTE
+  A daemon started by `anima service install` is restarted automatically by
+  launchd / systemd / Task Scheduler. Use `anima service uninstall` to stop
+  it for good.
+
+EXAMPLES
+  anima stop
+  anima stop --timeout 30
+  anima stop --force"
+    )]
+    Stop {
+        /// Anima home directory to inspect (default: $ANIMA_HOME or ~/.anima)
+        #[arg(long, value_name = "DIR")]
+        home: Option<PathBuf>,
+        /// Seconds to wait for a graceful exit before giving up
+        #[arg(long, value_name = "SECS", default_value_t = 10)]
+        timeout: u64,
+        /// Kill the process outright if it has not exited by then
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Stop the running daemon, then start a new one in the foreground
+    #[command(
+        long_about = "\
+Stop whatever is running for this home directory, then start again.
+
+Equivalent to `anima stop` followed by `anima start`, with the wait in
+between, so the port is free before the new process tries to bind it. If no
+daemon is running this just starts one.
+
+Like `anima start`, the new daemon runs in the foreground until interrupted,
+and any overrides apply to this run only without rewriting config.toml.",
+        after_help = "\
+EXAMPLES
+  anima restart
+  anima restart --port 3007
+  anima restart --root ~/Projects/my-app"
+    )]
+    Restart {
+        /// Anima home directory, overriding $ANIMA_HOME and the ~/.anima default
+        #[arg(long, value_name = "DIR")]
+        home: Option<PathBuf>,
+        /// Listening port, overriding server.port from config.toml (default 3006)
+        #[arg(long, value_name = "PORT")]
+        port: Option<u16>,
+        /// Workspace root the tools may touch; repeat for several. Replaces
+        /// security.allowed_roots for this run
+        #[arg(long = "root", value_name = "DIR")]
+        roots: Vec<PathBuf>,
+        /// Seconds to wait for the old daemon to exit before giving up
+        #[arg(long, value_name = "SECS", default_value_t = 10)]
+        timeout: u64,
+        /// Kill the old daemon outright if it has not exited by then
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -292,62 +404,30 @@ async fn main() -> Result<()> {
             println!("  listen      : {}:{}", cfg.server.host, cfg.server.port);
         }
         Commands::Start { home, port, roots } => {
-            let home_dir = resolve_home(home.as_deref())?;
-            let mut cfg = load_or_init(&home_dir, &roots)?;
-            if let Some(p) = port {
-                cfg.server.port = p;
+            run_start(home.as_deref(), port, &roots).await?;
+        }
+        Commands::Status { home, json } => {
+            let running = run_status(home.as_deref(), json).await?;
+            if !running {
+                std::process::exit(1);
             }
-
-            let addr_str = format!("{}:{}", cfg.server.host, cfg.server.port);
-            let addr: SocketAddr = addr_str
-                .parse()
-                .with_context(|| format!("invalid bind address: {addr_str}"))?;
-
-            let runtime = build_runtime(&home_dir, cfg.clone(), true)?;
-
-            if !cfg.upstreams.is_empty() {
-                let mgr = runtime.upstream_manager.clone();
-                let reg = runtime.registry.clone();
-                let upstreams = cfg.upstreams.clone();
-                tokio::spawn(async move {
-                    mgr.connect_all(&upstreams, &reg).await;
-                });
-            }
-
-            let (builtin_cnt, dynamic_cnt, upstream_cnt) = runtime.registry.counts_detailed();
-
-            let listener = TcpListener::bind(addr)
-                .await
-                .with_context(|| format!("failed to bind {addr}"))?;
-            let bound = listener.local_addr()?;
-
-            tracing::info!(
-                "Anima daemon v{} listening on {}",
-                env!("CARGO_PKG_VERSION"),
-                bound
-            );
-            tracing::info!("  WebSocket : ws://{}/ws", bound);
-            tracing::info!("  SSE       : http://{}/sse", bound);
-            tracing::info!(
-                "  API       : http://{}/api/tools  |  POST /api/route-tools",
-                bound
-            );
-            tracing::info!("  Health    : http://{}/health", bound);
-            tracing::info!("  Tools dir : {}", tools_dir_path(&home_dir).display());
-            tracing::info!(
-                "  Tools     : {} built-in + {} forged + {} upstream",
-                builtin_cnt,
-                dynamic_cnt,
-                upstream_cnt
-            );
-
-            axum::serve(listener, runtime.router)
-                .with_graceful_shutdown(shutdown_signal())
-                .await?;
-
-            runtime.watcher_handle.abort();
-            runtime.upstream_manager.shutdown_all().await;
-            tracing::info!("Anima daemon stopped cleanly");
+        }
+        Commands::Stop {
+            home,
+            timeout,
+            force,
+        } => {
+            run_stop(home.as_deref(), timeout, force).await?;
+        }
+        Commands::Restart {
+            home,
+            port,
+            roots,
+            timeout,
+            force,
+        } => {
+            run_stop(home.as_deref(), timeout, force).await?;
+            run_start(home.as_deref(), port, &roots).await?;
         }
         Commands::Doctor { home } => {
             let home_dir = resolve_home(home.as_deref())?;
@@ -482,6 +562,256 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Serve in the foreground until interrupted, recording the pid while we hold
+/// the port so `status`, `stop`, and `restart` can find this process.
+async fn run_start(home: Option<&Path>, port: Option<u16>, roots: &[PathBuf]) -> Result<()> {
+    let home_dir = resolve_home(home)?;
+    let mut cfg = load_or_init(&home_dir, roots)?;
+    if let Some(p) = port {
+        cfg.server.port = p;
+    }
+
+    let addr_str = format!("{}:{}", cfg.server.host, cfg.server.port);
+    let addr: SocketAddr = addr_str
+        .parse()
+        .with_context(|| format!("invalid bind address: {addr_str}"))?;
+
+    let runtime = build_runtime(&home_dir, cfg.clone(), true)?;
+
+    if !cfg.upstreams.is_empty() {
+        let mgr = runtime.upstream_manager.clone();
+        let reg = runtime.registry.clone();
+        let upstreams = cfg.upstreams.clone();
+        tokio::spawn(async move {
+            mgr.connect_all(&upstreams, &reg).await;
+        });
+    }
+
+    let (builtin_cnt, dynamic_cnt, upstream_cnt) = runtime.registry.counts_detailed();
+
+    let listener = match TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            // Almost always another Anima rather than a genuine port clash, so
+            // name the occupant and the command that resolves it.
+            let token = auth_token_of(&cfg);
+            let found =
+                process::discover(&home_dir, &cfg.server.host, cfg.server.port, token).await;
+            let who = match (&found.health, found.pid) {
+                (Some(h), Some(pid)) => format!(
+                    "Anima v{} is already running on {addr} (pid {pid}).",
+                    h.get("version").and_then(|v| v.as_str()).unwrap_or("?")
+                ),
+                (Some(h), None) => format!(
+                    "Anima v{} is already running on {addr}.",
+                    h.get("version").and_then(|v| v.as_str()).unwrap_or("?")
+                ),
+                (None, Some(pid)) => {
+                    format!("Something is already listening on {addr} (pid {pid}).")
+                }
+                (None, None) => format!("Something is already listening on {addr}."),
+            };
+            anyhow::bail!(
+                "{who}\n\n\
+                 Try one of:\n  \
+                 anima status           show what is running\n  \
+                 anima restart          stop it and start again\n  \
+                 anima stop             stop it and leave the port free\n  \
+                 anima start --port {}  run this one beside it",
+                cfg.server.port.saturating_add(1)
+            );
+        }
+        Err(e) => return Err(anyhow::Error::new(e).context(format!("failed to bind {addr}"))),
+    };
+    let bound = listener.local_addr()?;
+
+    process::write_pid_file(&home_dir, &cfg.server.host, bound.port())?;
+
+    tracing::info!(
+        "Anima daemon v{} listening on {}",
+        env!("CARGO_PKG_VERSION"),
+        bound
+    );
+    tracing::info!("  WebSocket : ws://{}/ws", bound);
+    tracing::info!("  SSE       : http://{}/sse", bound);
+    tracing::info!(
+        "  API       : http://{}/api/tools  |  POST /api/route-tools",
+        bound
+    );
+    tracing::info!("  Health    : http://{}/health", bound);
+    tracing::info!("  Tools dir : {}", tools_dir_path(&home_dir).display());
+    tracing::info!(
+        "  Tools     : {} built-in + {} forged + {} upstream",
+        builtin_cnt,
+        dynamic_cnt,
+        upstream_cnt
+    );
+
+    let served = axum::serve(listener, runtime.router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+
+    runtime.watcher_handle.abort();
+    runtime.upstream_manager.shutdown_all().await;
+    process::remove_pid_file(&home_dir);
+    served?;
+    tracing::info!("Anima daemon stopped cleanly");
+    Ok(())
+}
+
+/// Print what is running. Returns false when nothing is.
+async fn run_status(home: Option<&Path>, as_json: bool) -> Result<bool> {
+    let home_dir = resolve_home(home)?;
+    let cfg = load_or_init(&home_dir, &[])?;
+    let token = auth_token_of(&cfg);
+    let found = process::discover(&home_dir, &cfg.server.host, cfg.server.port, token).await;
+
+    if as_json {
+        let doc = match &found.health {
+            Some(h) => h.clone(),
+            None => serde_json::json!({
+                "status": if found.is_running() { "unresponsive" } else { "stopped" },
+                "pid": found.pid,
+                "host": found.host,
+                "port": found.port,
+                "stale_pid_file": found.stale_pid_file,
+            }),
+        };
+        println!("{}", serde_json::to_string_pretty(&doc)?);
+        return Ok(found.is_running());
+    }
+
+    println!("Anima Status");
+    println!("  home       : {}", home_dir.display());
+
+    match (&found.health, found.is_running()) {
+        (Some(h), _) => {
+            let s = |k: &str| h.get(k).and_then(|v| v.as_str()).unwrap_or("?").to_string();
+            let n = |k: &str| h.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+            println!("  state      : running");
+            println!("  version    : {}", s("version"));
+            if let Some(pid) = found.pid {
+                println!("  pid        : {pid}");
+            }
+            println!("  listen     : {}:{}", found.host, found.port);
+            println!("  uptime     : {}", format_uptime(n("uptime_secs")));
+            println!(
+                "  tools      : {} ({} built-in, {} forged, {} upstream)",
+                n("tools_count"),
+                n("builtin_tools_count"),
+                n("dynamic_tools_count"),
+                n("upstream_tools_count")
+            );
+            println!(
+                "  sessions   : {} ({} ws, {} sse)",
+                n("active_sessions"),
+                n("ws_sessions"),
+                n("sse_sessions")
+            );
+            if env!("CARGO_PKG_VERSION") != s("version") {
+                println!(
+                    "  note       : this CLI is v{}; restart to pick it up (anima restart)",
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
+        }
+        (None, true) => {
+            println!("  state      : running but not answering /health");
+            if let Some(pid) = found.pid {
+                println!("  pid        : {pid}");
+            }
+            println!("  listen     : {}:{}", found.host, found.port);
+            println!("  note       : stop it with `anima stop` (add --force if it will not exit)");
+        }
+        (None, false) => {
+            println!("  state      : not running");
+            println!("  listen     : {}:{} (configured)", found.host, found.port);
+            if found.stale_pid_file {
+                println!("  note       : a stale pid file was left behind; `anima stop` clears it");
+            } else {
+                println!("  note       : start it with `anima start`");
+            }
+        }
+    }
+
+    Ok(found.is_running())
+}
+
+/// Stop the running daemon and wait for the port to be released.
+async fn run_stop(home: Option<&Path>, timeout_secs: u64, force: bool) -> Result<()> {
+    let home_dir = resolve_home(home)?;
+    let cfg = load_or_init(&home_dir, &[])?;
+    let token = auth_token_of(&cfg);
+    let found = process::discover(&home_dir, &cfg.server.host, cfg.server.port, token).await;
+
+    let Some(pid) = found.pid else {
+        if found.stale_pid_file {
+            process::remove_pid_file(&home_dir);
+            println!("No daemon running; cleared a stale pid file.");
+        } else {
+            println!("No daemon running for {}.", home_dir.display());
+        }
+        return Ok(());
+    };
+
+    println!(
+        "Stopping Anima (pid {pid}) on {}:{}...",
+        found.host, found.port
+    );
+    process::signal_stop(pid, false)?;
+
+    let timeout = Duration::from_secs(timeout_secs);
+    if process::wait_for_exit(pid, timeout).await {
+        process::remove_pid_file(&home_dir);
+        println!("Stopped.");
+        return Ok(());
+    }
+
+    if !force {
+        anyhow::bail!(
+            "pid {pid} did not exit within {timeout_secs}s.\n\
+             Re-run with --force to kill it, or raise --timeout."
+        );
+    }
+
+    println!("Still alive after {timeout_secs}s; forcing.");
+    process::signal_stop(pid, true)?;
+    if process::wait_for_exit(pid, Duration::from_secs(5)).await {
+        process::remove_pid_file(&home_dir);
+        println!("Killed.");
+        Ok(())
+    } else {
+        anyhow::bail!("failed to kill pid {pid}")
+    }
+}
+
+fn auth_token_of(cfg: &anima::config::AnimaConfig) -> Option<&str> {
+    let t = cfg.server.auth_token.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t)
+    }
+}
+
+fn format_uptime(secs: u64) -> String {
+    let (d, h, m, s) = (
+        secs / 86400,
+        (secs % 86400) / 3600,
+        (secs % 3600) / 60,
+        secs % 60,
+    );
+    if d > 0 {
+        format!("{d}d {h}h {m}m")
+    } else if h > 0 {
+        format!("{h}h {m}m {s}s")
+    } else if m > 0 {
+        format!("{m}m {s}s")
+    } else {
+        format!("{s}s")
+    }
 }
 
 async fn shutdown_signal() {

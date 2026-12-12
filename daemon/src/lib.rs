@@ -2,6 +2,7 @@ pub mod audit;
 pub mod config;
 pub mod grants;
 pub mod mcp;
+pub mod process;
 pub mod registry;
 pub mod sandbox;
 pub mod service;

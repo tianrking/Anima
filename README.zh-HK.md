@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-53%20passing-0f172a?style=flat-square&color=10b981" alt="53 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-60%20passing-0f172a?style=flat-square&color=10b981" alt="60 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -73,7 +73,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # 或 ~/.bashrc
 exec $SHELL
 ```
 
-在指令前加上 `ANIMA_INSTALL_DIR=/usr/local/bin` 可安裝到已在 `PATH` 的位置，或用 `ANIMA_VERSION=v0.2.1` 指定特定版本。
+在指令前加上 `ANIMA_INSTALL_DIR=/usr/local/bin` 可安裝到已在 `PATH` 的位置，或用 `ANIMA_VERSION=v0.2.2` 指定特定版本。
 
 **Windows**（`x86_64` / `ARM64`，安裝至 `%LOCALAPPDATA%\Anima\bin` 並更新使用者 `PATH`）：
 
@@ -93,6 +93,8 @@ anima init --root ~/Projects/my-app
 anima doctor          # 確認 roots、執行期、上游與工具數量
 anima start           # 服務於 127.0.0.1:3006
 ```
+
+`start` 會在前景執行。另開一個終端機時，`anima status` 顯示目前執行中的狀態，`anima restart` 可套用新的執行檔或設定，`anima stop` 則釋放連接埠。若連接埠已被占用，啟動第二個時會明確指出是哪個行程占著，而不是只丟一句 `Address already in use`。
 
 想開機自動啟動？執行 `anima service install --root ~/Projects/my-app` 會註冊 launchd / systemd --user / 工作排程器服務。先加 `--dry-run` 可預覽它會寫入什麼。
 
@@ -251,6 +253,9 @@ anima start --help        # 每個子指令都有
 | --- | --- |
 | `anima init` | 建立 home 目錄、`config.toml` 與 `tools/`。`--root <DIR>`（可重複）、`--home <DIR>`、`--force` |
 | `anima start` | 前景啟動閘道。`--port <PORT>`、`--root <DIR>`、`--home <DIR>`——覆寫僅對本次執行生效，不會改寫 `config.toml` |
+| `anima status` | 顯示執行中的版本、pid、已運行時間、工具數與已連上的瀏覽器工作階段。`--json` 輸出原始 health 文件。沒有在執行時以 `1` 結束，方便用於腳本判斷 |
+| `anima stop` | 停止執行中的 daemon 並等待連接埠釋放。`--timeout <SECS>`（預設 10）、`--force` 在不肯結束時強制終止 |
+| `anima restart` | 先 `stop` 再 `start`，中間等待連接埠釋放。接受與 `start` 相同的 `--port` / `--root` / `--home` 覆寫 |
 | `anima doctor` | 不啟動服務，印出 daemon 實際會採用的設定 |
 | `anima tools list` | 列出內建與鍛造工具。它讀磁碟，所以看不到上游工具——那些請用 `GET /api/tools` |
 | `anima logs` | 檢視 JSONL 審計日誌尾端。`--limit <N>`（預設 30） |

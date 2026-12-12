@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-53%20passing-0f172a?style=flat-square&color=10b981" alt="53 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-60%20passing-0f172a?style=flat-square&color=10b981" alt="60 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -73,7 +73,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # or ~/.bashrc
 exec $SHELL
 ```
 
-Set `ANIMA_INSTALL_DIR=/usr/local/bin` before the command to install somewhere already on `PATH`, or `ANIMA_VERSION=v0.2.1` to pin a specific release.
+Set `ANIMA_INSTALL_DIR=/usr/local/bin` before the command to install somewhere already on `PATH`, or `ANIMA_VERSION=v0.2.2` to pin a specific release.
 
 **Windows** (`x86_64` / `ARM64`, installs to `%LOCALAPPDATA%\Anima\bin` and updates your `PATH`):
 
@@ -93,6 +93,8 @@ anima init --root ~/Projects/my-app
 anima doctor          # confirms roots, runtimes, upstreams, and tool count
 anima start           # serves on 127.0.0.1:3006
 ```
+
+`start` runs in the foreground. From another terminal, `anima status` shows what is running, `anima restart` picks up a new binary or config, and `anima stop` frees the port. Starting a second one on a port that is already taken tells you which process holds it rather than failing with a bare `Address already in use`.
 
 Want it running at login instead? `anima service install --root ~/Projects/my-app` registers a launchd / systemd --user / Task Scheduler service. Add `--dry-run` first to see exactly what it would write.
 
@@ -251,6 +253,9 @@ anima start --help        # and so on for every subcommand
 | --- | --- |
 | `anima init` | Create the home directory, `config.toml`, and `tools/`. `--root <DIR>` (repeatable), `--home <DIR>`, `--force` |
 | `anima start` | Serve the gateway in the foreground. `--port <PORT>`, `--root <DIR>`, `--home <DIR>` — overrides apply to the run, they do not rewrite `config.toml` |
+| `anima status` | What is running: version, pid, uptime, tool counts, attached browser sessions. `--json` for the raw health document. Exits `1` when nothing is running, so it can gate a script |
+| `anima stop` | Stop the running daemon and wait for the port to be released. `--timeout <SECS>` (default 10), `--force` to kill if it will not exit |
+| `anima restart` | `stop` then `start`, waiting in between so the port is free. Takes the same `--port` / `--root` / `--home` overrides as `start` |
 | `anima doctor` | Print what the daemon would actually use, without starting it |
 | `anima tools list` | List built-in and forged tools. Reads from disk, so upstream tools are not shown — use `GET /api/tools` against a running daemon for those |
 | `anima logs` | Tail the JSONL audit log. `--limit <N>` (default 30) |

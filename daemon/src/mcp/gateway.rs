@@ -181,6 +181,9 @@ async fn health_handler(
         "status": "ok",
         "name": "anima",
         "version": env!("CARGO_PKG_VERSION"),
+        // Lets `anima status` / `stop` find the process actually holding the
+        // port, even when the pid file is missing or was written by another build.
+        "pid": std::process::id(),
         "tools_count": builtin_count + dynamic_count + upstream_count,
         "builtin_tools_count": builtin_count,
         "dynamic_tools_count": dynamic_count,
