@@ -113,5 +113,10 @@ test('classifyGeminiButtonIconOrLabel handles locale-agnostic Material icons and
   assert.equal(classifyGeminiButtonIconOrLabel('mic', 'Send message', ''), 'other');
   assert.equal(classifyGeminiButtonIconOrLabel('attach_file', '', 'send-button'), 'other');
   assert.equal(classifyGeminiButtonIconOrLabel(null, '发送', ''), 'send');
+  assert.equal(classifyGeminiButtonIconOrLabel(null, '發送', ''), 'send');
+  assert.equal(classifyGeminiButtonIconOrLabel(null, '送出', ''), 'send');
+  assert.equal(classifyGeminiButtonIconOrLabel(null, '提交', ''), 'send');
   assert.equal(classifyGeminiButtonIconOrLabel(null, '停止回應', ''), 'stop');
+  assert.equal(classifyGeminiButtonIconOrLabel(null, '停止回答', ''), 'stop');
+  assert.equal(classifyGeminiButtonIconOrLabel(null, '', 'send-button stop'), 'stop');
 });

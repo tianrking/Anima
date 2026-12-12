@@ -28,10 +28,12 @@ function formatCompactSignature(tool: AnimaTool): string {
 export function buildAnimaInstructions(tools: AnimaTool[], routedQuery?: string): string {
   const header = [
     '[Anima Local MCP Tools]',
-    'To call a local tool, emit one or more XML blocks with a valid JSON object body:',
+    'To call a local tool, emit one or more XML blocks wrapped in a fenced ```xml code block with a valid JSON object body (prevents Markdown from corrupting quotes or code):',
+    '```xml',
     '<anima_call id="c1" name="tool_name">',
     '{"param": "value"}',
     '</anima_call>',
+    '```',
     'Wait for <anima_result> before claiming tool outputs. Never fabricate tool results.',
   ];
 

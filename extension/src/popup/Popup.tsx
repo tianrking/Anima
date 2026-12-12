@@ -36,6 +36,7 @@ const Popup: React.FC = () => {
     });
     const listener = (msg: RuntimeBroadcast) => {
       if (msg?.type === 'ANIMA_STATE_UPDATED') setSnapshot(msg.snapshot);
+      else if (msg?.type === 'ANIMA_SETTINGS_UPDATED') setSettings(msg.settings);
     };
     chrome.runtime.onMessage.addListener(listener);
     return () => chrome.runtime.onMessage.removeListener(listener);

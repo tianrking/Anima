@@ -16,6 +16,10 @@ function placeCaretAtEnd(el: HTMLElement): void {
   sel.addRange(range);
 }
 
+function normalizeEditorCheckText(text: string): string {
+  return text.replace(/[\u200B\u200C\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ');
+}
+
 /**
  * Writes text into `<textarea>` / `<input>` or Quill / ProseMirror rich-text editors
  * while preserving newlines and triggering framework input listeners.
@@ -40,7 +44,7 @@ export function writeEditor(el: Element | null, text: string): boolean {
   const htmlEl = el as HTMLElement;
   htmlEl.focus();
   placeCaretAtEnd(htmlEl);
-  const hasExisting = htmlEl.innerText.trim().length > 0;
+  const hasExisting = normalizeEditorCheckText(htmlEl.innerText).trim().length > 0;
   const payload = hasExisting ? `\n\n${text}` : text;
 
   let inserted = false;
@@ -50,7 +54,12 @@ export function writeEditor(el: Element | null, text: string): boolean {
     inserted = false;
   }
 
-  if (!inserted || !htmlEl.innerText.includes(text.slice(0, Math.min(text.length, 24)))) {
+  const expectedProbe = normalizeEditorCheckText(text.slice(0, Math.min(text.length, 24)));
+  const currentEditorText = normalizeEditorCheckText(htmlEl.innerText);
+  if (!inserted || !currentEditorText.includes(expectedProbe)) {
+    if (!hasExisting) {
+      htmlEl.textContent = '';
+    }
     const lines = payload.split('\n');
     for (const line of lines) {
       const p = document.createElement('p');
@@ -128,9 +137,33 @@ const THOUGHT_BLOCK_SELECTOR = [
   '[data-testid*="thought" i]',
 ].join(', ');
 
+function readLiveTextExcluding(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return node.textContent ?? '';
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return '';
+  }
+  const el = node as HTMLElement;
+  if (el.matches(THOUGHT_BLOCK_SELECTOR)) {
+    return '';
+  }
+  if (!el.querySelector(THOUGHT_BLOCK_SELECTOR)) {
+    return el.innerText || el.textContent || '';
+  }
+  const chunks: string[] = [];
+  for (const child of Array.from(el.childNodes)) {
+    const part = readLiveTextExcluding(child);
+    if (part.trim().length > 0) {
+      chunks.push(part);
+    }
+  }
+  return chunks.join('\n');
+}
+
 /**
  * Extracts visible assistant message text while stripping collapsible thought/reasoning
- * panels so draft `<anima_call>` examples inside internal thoughts are never executed.
+ * panels on the live DOM so layout-aware `innerText` newlines stay intact.
  */
 export function readTextExcludingThoughts(node: Element): string {
   const hasThoughtChild =
@@ -141,9 +174,7 @@ export function readTextExcludingThoughts(node: Element): string {
     return (node as HTMLElement).innerText || node.textContent || '';
   }
 
-  const clone = node.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll(THOUGHT_BLOCK_SELECTOR).forEach(el => el.remove());
-  return clone.innerText || clone.textContent || '';
+  return readLiveTextExcluding(node);
 }
 
 export async function pollUntil(
@@ -173,6 +204,22 @@ export function dispatchCtrlOrMetaEnter(el: Element | null): boolean {
     cancelable: true,
     ctrlKey: !isMac,
     metaKey: isMac,
+  };
+  el.dispatchEvent(new KeyboardEvent('keydown', init));
+  el.dispatchEvent(new KeyboardEvent('keyup', init));
+  return true;
+}
+
+export function dispatchPlainEnter(el: Element | null): boolean {
+  if (!el) return false;
+  (el as HTMLElement).focus?.();
+  const init: KeyboardEventInit = {
+    key: 'Enter',
+    code: 'Enter',
+    keyCode: 13,
+    which: 13,
+    bubbles: true,
+    cancelable: true,
   };
   el.dispatchEvent(new KeyboardEvent('keydown', init));
   el.dispatchEvent(new KeyboardEvent('keyup', init));

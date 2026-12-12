@@ -80,6 +80,17 @@ test('no locale renders an empty string for any key', () => {
     'versionsReloadHint',
     'insertTools',
     'reconnect',
+    'approveAndAutoAllow',
+    'fullAutoTitle',
+    'fullAutoActive',
+    'fullAutoDesc',
+    'fullAutoEnable',
+    'fullAutoDisable',
+    'highRiskStillBlockedHint',
+    'disableHighRiskGuard',
+    'toastFullAutoEnabled',
+    'toastFullAutoDisabled',
+    'toastParseErrorSent',
   ];
   for (const locale of LOCALES as readonly Locale[]) {
     const t = createTranslator(locale);

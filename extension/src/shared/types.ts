@@ -155,6 +155,7 @@ export interface ParsedToolCall {
 }
 
 export interface CallExecutionRecord {
+  uid: string;
   id: string;
   name: string;
   arguments: Record<string, unknown>;
@@ -191,7 +192,6 @@ export type RuntimeRequest =
   | { type: 'ANIMA_DENY_GRANT'; id: string }
   | { type: 'ANIMA_GET_AUDIT'; limit?: number };
 
-export type RuntimeBroadcast = {
-  type: 'ANIMA_STATE_UPDATED';
-  snapshot: DaemonSnapshot;
-};
+export type RuntimeBroadcast =
+  | { type: 'ANIMA_STATE_UPDATED'; snapshot: DaemonSnapshot }
+  | { type: 'ANIMA_SETTINGS_UPDATED'; settings: BridgeSettings };

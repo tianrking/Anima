@@ -75,6 +75,7 @@ async function loadSettings(): Promise<BridgeSettings> {
 async function saveSettings(patch: Partial<BridgeSettings>): Promise<BridgeSettings> {
   settings = migrateBridgeSettings({ ...settings, ...patch });
   await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
+  await broadcastMessage({ type: 'ANIMA_SETTINGS_UPDATED', settings });
   return settings;
 }
 
@@ -91,8 +92,7 @@ async function restoreOpenChatTabs(): Promise<void> {
   }
 }
 
-async function broadcastSnapshot(): Promise<void> {
-  const msg: RuntimeBroadcast = { type: 'ANIMA_STATE_UPDATED', snapshot };
+async function broadcastMessage(msg: RuntimeBroadcast): Promise<void> {
   try {
     await chrome.runtime.sendMessage(msg);
   } catch {
@@ -108,6 +108,10 @@ async function broadcastSnapshot(): Promise<void> {
   } catch {
     // Ignore tab query errors
   }
+}
+
+async function broadcastSnapshot(): Promise<void> {
+  await broadcastMessage({ type: 'ANIMA_STATE_UPDATED', snapshot });
 }
 
 async function fetchPendingGrants(): Promise<PendingGrant[]> {

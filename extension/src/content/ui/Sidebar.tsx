@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   executeBatchCalls,
   formatAuthorizedCapabilityResult,
+  isComposerEffectivelyEmpty,
   prepareResultDelivery,
   shouldAutoSendAfterInsert,
 } from '../../shared/batchExecutor.ts';
@@ -14,9 +15,13 @@ import {
   highRiskNames,
   MAX_COUNTDOWN_MS,
   MIN_COUNTDOWN_MS,
-  resolveApprovalPlan,
+  resolveTier,
 } from '../../shared/approvalPlan.ts';
-import { formatToolResultBlock, parseAnimaCalls } from '../../shared/callParser.ts';
+import {
+  formatParseErrorFeedback,
+  formatToolResultBlock,
+  parseAnimaCalls,
+} from '../../shared/callParser.ts';
 import { buildAnimaInstructions } from '../../shared/promptBuilder.ts';
 import { resolveToolEnablement } from '../../shared/toolEnablement.ts';
 import {
@@ -48,7 +53,7 @@ import {
   LANGUAGE_OPTIONS,
   type LanguagePreference,
 } from '../../shared/i18n.ts';
-import { clampMaxAutoRounds } from '../../shared/settings.ts';
+import { clampMaxAutoRounds, migrateBridgeSettings } from '../../shared/settings.ts';
 import { bridgeVersion, isVersionMismatch } from '../../shared/version.ts';
 import { getConversationKey } from '../adapters/index.ts';
 import type { SiteAdapter } from '../adapters/types.ts';
@@ -63,9 +68,15 @@ type SeenCalls = Map<string, 'history' | 'detected'>;
 /** Clock resolution of the auto-run countdown. Also the banner's repaint rate. */
 const COUNTDOWN_TICK_MS = 200;
 
+/** Uniquely identifies each parsed call instance even when models reuse id="c1". */
+interface QueuedCall {
+  uid: string;
+  call: ParsedToolCall;
+}
+
 /** Authoritative countdown state. Lives in a ref so ticks never re-run effects. */
 interface CountdownRunState {
-  calls: ParsedToolCall[];
+  calls: QueuedCall[];
   remainingMs: number;
   totalMs: number;
   conversationKey: string;
@@ -122,7 +133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [records, setRecords] = useState<CallExecutionRecord[]>([]);
-  const [pendingCalls, setPendingCalls] = useState<ParsedToolCall[]>([]);
+  const [pendingCalls, setPendingCalls] = useState<QueuedCall[]>([]);
   const [showAudit, setShowAudit] = useState(false);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null);
@@ -135,6 +146,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
    * inside the scan callback, which must not re-subscribe when the count moves.
    */
   const autoRoundsRef = useRef<AutoRoundState>(initialAutoRoundState());
+  const pendingCallsRef = useRef<QueuedCall[]>([]);
+  const callSeqRef = useRef(0);
+  const nextUid = useCallback(() => `u_${++callSeqRef.current}`, []);
+  const deliveryQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingStableScanRef = useRef<{ text: string; since: number } | null>(null);
+  const stableTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scanDomCallsRef = useRef<(forceIncludeExisting?: boolean) => void>(() => {});
   const countdownRef = useRef<CountdownRunState | null>(null);
   const processedSignaturesRef = useRef<SeenCalls>(new Map());
   const processedRepliesRef = useRef(new WeakMap<Element, SeenCalls>());
@@ -154,6 +172,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   );
   const tRef = useRef(t);
   tRef.current = t;
+
+  const updatePendingCalls = useCallback(
+    (updater: (prev: QueuedCall[]) => QueuedCall[]) => {
+      const next = updater(pendingCallsRef.current);
+      pendingCallsRef.current = next;
+      setPendingCalls(next);
+    },
+    [],
+  );
 
   /** Hands the budget back after any sign that a human is watching. */
   const clearAutoRoundPause = useCallback(() => {
@@ -185,7 +212,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   const seedExistingHistoryCalls = useCallback(() => {
     for (const { text, seen } of getAssistantBlocks()) {
       for (const call of parseAnimaCalls(text)) {
-        if (!call.parseError) seen.set(callSignature(call), 'history');
+        seen.set(call.parseError ? call.rawBlock : callSignature(call), 'history');
       }
     }
   }, [getAssistantBlocks]);
@@ -253,9 +280,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
     })();
 
     const listener = (msg: RuntimeBroadcast) => {
-      if (isActive() && msg?.type === 'ANIMA_STATE_UPDATED' && msg.snapshot) {
+      if (!isActive()) return;
+      if (msg?.type === 'ANIMA_STATE_UPDATED' && msg.snapshot) {
         setSnapshot(msg.snapshot);
         void syncEnablementFromTools(msg.snapshot.tools, true).catch(() => { isActive(); });
+      } else if (msg?.type === 'ANIMA_SETTINGS_UPDATED' && msg.settings) {
+        settingsRef.current = msg.settings;
+        settingsLoadedRef.current = true;
+        setSettings(msg.settings);
       }
     };
     chrome.runtime.onMessage.addListener(listener);
@@ -271,89 +303,108 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   }, [isActive, seedExistingHistoryCalls, syncEnablementFromTools]);
 
   const insertAndMaybeSend = useCallback(
-    async (payloadText: string, tag?: string, conversation = getConversationKey()) => {
-      const canDeliver = () =>
-        isActive() && adapter.isSameConversation(conversation, getConversationKey());
-      if (!canDeliver() || !settingsRef.current.autoInsert) return;
+    (
+      payloadText: string,
+      tag?: string,
+      conversation = getConversationKey(),
+      allowAutoSend = true,
+    ): Promise<void> => {
+      const task = deliveryQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          const canDeliver = () =>
+            isActive() && adapter.isSameConversation(conversation, getConversationKey());
+          if (!canDeliver() || !settingsRef.current.autoInsert) return;
 
-      let textToInsert = payloadText;
-      const plan = prepareResultDelivery(payloadText, {
-        autoAttach: settingsRef.current.autoAttachLargeResults,
-        threshold: settingsRef.current.largeResultThreshold,
-        tag,
-      });
-      if (plan.mode === 'attachment') {
-        const file = new File([plan.fileContent], plan.fileName, {
-          type: 'text/plain;charset=utf-8',
+          let textToInsert = payloadText;
+          let attached = false;
+          const plan = prepareResultDelivery(payloadText, {
+            autoAttach: settingsRef.current.autoAttachLargeResults,
+            threshold: settingsRef.current.largeResultThreshold,
+            tag,
+          });
+          if (plan.mode === 'attachment') {
+            const file = new File([plan.fileContent], plan.fileName, {
+              type: 'text/plain;charset=utf-8',
+            });
+            attached = await adapter.attachFile(file);
+            if (!canDeliver()) return;
+            if (attached) {
+              textToInsert = plan.pointerText;
+              showToast(
+                `Attached ${plan.fileName} (${Math.max(1, Math.round(plan.fileContent.length / 1024))} KB)`,
+              );
+            }
+          }
+
+          const before = adapter.getInputText();
+          if (!adapter.insertText(textToInsert)) {
+            showToast(tRef.current('toastInsertFailed'));
+            return;
+          }
+          if (!allowAutoSend || !settingsRef.current.autoSend) return;
+
+          if (!isComposerEffectivelyEmpty(before)) {
+            showToast(tRef.current('toastResultLeft'));
+            return;
+          }
+
+          const canSend = () =>
+            canDeliver() &&
+            settingsRef.current.autoSend &&
+            shouldAutoSendAfterInsert(before, adapter.getInputText(), textToInsert);
+          const sent = await adapter.clickSendAsync(attached ? 10000 : 6000, canSend);
+          if (!sent && canDeliver()) {
+            showToast(tRef.current('toastAutoSendSkipped'));
+          }
         });
-        const attached = await adapter.attachFile(file);
-        if (!canDeliver()) return;
-        if (attached) {
-          textToInsert = plan.pointerText;
-          showToast(
-            `Attached ${plan.fileName} (${Math.max(1, Math.round(plan.fileContent.length / 1024))} KB)`,
-          );
-        }
-      }
-
-      const before = adapter.getInputText();
-      if (!adapter.insertText(textToInsert)) {
-        showToast(tRef.current('toastInsertFailed'));
-        return;
-      }
-      if (!settingsRef.current.autoSend) return;
-
-      if (before.trim()) {
-        showToast(tRef.current('toastResultLeft'));
-        return;
-      }
-
-      const canSend = () =>
-        canDeliver() && settingsRef.current.autoSend &&
-        shouldAutoSendAfterInsert(before, adapter.getInputText(), textToInsert);
-      const sent = await adapter.clickSendAsync(2500, canSend);
-      if (!sent && canDeliver()) {
-        showToast(tRef.current('toastAutoSendSkipped'));
-      }
+      deliveryQueueRef.current = task;
+      return task;
     },
     [adapter, isActive, showToast],
   );
 
   const runBatchAndInsert = useCallback(
-    async (calls: ParsedToolCall[]) => {
+    async (calls: QueuedCall[]) => {
       if (!isActive() || calls.length === 0) return;
 
       const convKeyAtStart = getConversationKey();
+      const uidSet = new Set(calls.map(c => c.uid));
       setRecords(prev => [
-        ...calls.map(c => ({
-          id: c.id,
-          name: c.name,
-          arguments: c.arguments,
+        ...calls.map(q => ({
+          uid: q.uid,
+          id: q.call.id,
+          name: q.call.name,
+          arguments: q.call.arguments,
           status: 'running' as const,
           timestamp: Date.now(),
         })),
-        ...prev.filter(r => !calls.some(c => c.id === r.id)),
+        ...prev.filter(r => !uidSet.has(r.uid)),
       ]);
 
-      const { outcomes, combinedMessage } = await executeBatchCalls(calls, async call => {
-        const res = await sendRuntime({
-          type: 'ANIMA_CALL_TOOL',
-          name: call.name,
-          arguments: call.arguments,
-        });
-        return {
-          text: res?.ok ? String(res.text ?? '') : String(res?.error ?? 'Execution failed'),
-          isError: !res?.ok || Boolean(res?.isError),
-        };
-      });
+      const { outcomes, combinedMessage } = await executeBatchCalls(
+        calls.map(q => q.call),
+        async call => {
+          const res = await sendRuntime({
+            type: 'ANIMA_CALL_TOOL',
+            name: call.name,
+            arguments: call.arguments,
+          });
+          return {
+            text: res?.ok ? String(res.text ?? '') : String(res?.error ?? 'Execution failed'),
+            isError: !res?.ok || Boolean(res?.isError),
+          };
+        },
+      );
 
       if (!isActive() || !adapter.isSameConversation(convKeyAtStart, getConversationKey())) {
         return;
       }
 
+      const outcomeByUid = new Map(calls.map((q, idx) => [q.uid, outcomes[idx]]));
       setRecords(prev =>
         prev.map(r => {
-          const hit = outcomes.find(o => o.call.id === r.id);
+          const hit = outcomeByUid.get(r.uid);
           if (!hit) return r;
           return {
             ...r,
@@ -365,7 +416,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         }),
       );
 
-      await insertAndMaybeSend(combinedMessage, calls[0]?.name ?? 'batch', convKeyAtStart);
+      await insertAndMaybeSend(combinedMessage, calls[0]?.call.name ?? 'batch', convKeyAtStart);
     },
     [adapter, insertAndMaybeSend, isActive],
   );
@@ -375,23 +426,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
    * never silently dropped (which would make the model retry it verbatim).
    */
   const rejectCalls = useCallback(
-    (calls: ParsedToolCall[], reason: { recordText: string; blockText: string }) => {
+    (calls: QueuedCall[], reason: { recordText: string; blockText: string }) => {
       if (calls.length === 0) return;
-      const ids = new Set(calls.map(c => c.id));
-      setPendingCalls(prev => prev.filter(c => !ids.has(c.id)));
+      const uids = new Set(calls.map(c => c.uid));
+      updatePendingCalls(prev => prev.filter(c => !uids.has(c.uid)));
       setRecords(prev =>
         prev.map(r =>
-          ids.has(r.id)
+          uids.has(r.uid)
             ? { ...r, status: 'denied' as const, resultText: reason.recordText, isError: true }
             : r,
         ),
       );
       const block = calls
-        .map(call => formatToolResultBlock(call.id, call.name, reason.blockText, true))
+        .map(q => formatToolResultBlock(q.call.id, q.call.name, reason.blockText, true))
         .join('\n\n');
-      void insertAndMaybeSend(block, calls[0]?.name);
+      void insertAndMaybeSend(block, calls[0]?.call.name);
     },
-    [insertAndMaybeSend],
+    [insertAndMaybeSend, updatePendingCalls],
   );
 
   /** Drops the countdown without notifying the model (conversation left / context gone). */
@@ -401,7 +452,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
     setCountdown(null);
   }, []);
 
-  const takeCountdown = useCallback((): ParsedToolCall[] => {
+  const takeCountdown = useCallback((): QueuedCall[] => {
     const state = countdownRef.current;
     clearCountdown();
     return state?.calls ?? [];
@@ -417,12 +468,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   }, [runBatchAndInsert, takeCountdown]);
 
   const publishCountdown = useCallback((state: CountdownRunState) => {
+    const parsedCalls = state.calls.map(q => q.call);
     inlineChipRef.current?.setCountdown(Math.max(0, state.remainingMs / 1000));
     setCountdown({
-      label: describeCountdownBatch(state.calls),
+      label: describeCountdownBatch(parsedCalls),
       remainingMs: state.remainingMs,
       totalMs: state.totalMs,
-      riskyNames: highRiskNames(state.calls),
+      riskyNames: highRiskNames(parsedCalls),
       paused: document.hidden,
     });
   }, []);
@@ -433,7 +485,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
    * produces a single `<anima_result>`.
    */
   const startCountdown = useCallback(
-    (calls: ParsedToolCall[], delayMs: number) => {
+    (calls: QueuedCall[], delayMs: number) => {
       const existing = countdownRef.current;
       const next: CountdownRunState = {
         calls: existing ? [...existing.calls, ...calls] : calls,
@@ -442,15 +494,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         conversationKey: existing?.conversationKey ?? getConversationKey(),
       };
       countdownRef.current = next;
+      const uidSet = new Set(calls.map(c => c.uid));
       setRecords(prev => [
-        ...calls.map(call => ({
-          id: call.id,
-          name: call.name,
-          arguments: call.arguments,
+        ...calls.map(q => ({
+          uid: q.uid,
+          id: q.call.id,
+          name: q.call.name,
+          arguments: q.call.arguments,
           status: 'counting_down' as const,
           timestamp: Date.now(),
         })),
-        ...prev.filter(r => !calls.some(c => c.id === r.id)),
+        ...prev.filter(r => !uidSet.has(r.uid)),
       ]);
       publishCountdown(next);
     },
@@ -518,7 +572,83 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   }, [adapter, clearCountdown, countdownActive, isActive, publishCountdown, runBatchAndInsert]);
 
   // Never leave a timer or a chip badge behind when the mount goes away.
-  useEffect(() => clearCountdown, [clearCountdown]);
+  useEffect(() => {
+    return () => {
+      clearCountdown();
+      if (stableTimerRef.current) {
+        clearTimeout(stableTimerRef.current);
+        stableTimerRef.current = null;
+      }
+    };
+  }, [clearCountdown]);
+
+  const persistSettings = useCallback((patch: Partial<BridgeSettings>): BridgeSettings => {
+    const next = migrateBridgeSettings({ ...settingsRef.current, ...patch });
+    settingsRef.current = next;
+    setSettings(next);
+    void sendRuntime({ type: 'ANIMA_SAVE_SETTINGS', settings: next });
+    return next;
+  }, []);
+
+  const flushPendingCallsWithPolicy = useCallback(
+    (nextSettings: BridgeSettings) => {
+      const queued = pendingCallsRef.current;
+      if (queued.length === 0) return;
+
+      const limit = nextSettings.maxAutoRounds;
+      if (!canAutoRun(autoRoundsRef.current, limit)) return;
+
+      const policy = approvalPolicyFromSettings(nextSettings);
+      const instantQueued: QueuedCall[] = [];
+      const countdownQueued: QueuedCall[] = [];
+      const remainingManual: QueuedCall[] = [];
+      let delayMs = 0;
+
+      for (const q of queued) {
+        const resolved = resolveTier(q.call.name, policy);
+        if (resolved.tier === 'instant') {
+          instantQueued.push(q);
+        } else if (resolved.tier === 'countdown') {
+          countdownQueued.push(q);
+          delayMs = Math.max(delayMs, resolved.delayMs);
+        } else {
+          remainingManual.push(q);
+        }
+      }
+
+      if (instantQueued.length === 0 && countdownQueued.length === 0) return;
+
+      updatePendingCalls(() => remainingManual);
+
+      const { state, justPaused } = registerAutoRound(autoRoundsRef.current, limit);
+      autoRoundsRef.current = state;
+      setAutoRounds(state);
+      if (justPaused) {
+        showToast(tRef.current('toastAutomationPaused', { limit }));
+      }
+
+      if (countdownQueued.length > 0) {
+        startCountdown(countdownQueued, delayMs);
+      }
+      if (instantQueued.length > 0) {
+        void runBatchAndInsert(instantQueued);
+      }
+    },
+    [runBatchAndInsert, showToast, startCountdown, updatePendingCalls],
+  );
+
+  const enableFullAuto = useCallback(() => {
+    clearAutoRoundPause();
+    const next = persistSettings({
+      approvalMode: 'instant',
+      autoExecute: true,
+      confirmHighRisk: false,
+      autoInsert: true,
+      autoSend: true,
+    });
+    flushPendingCallsWithPolicy(next);
+    showToast(tRef.current('toastFullAutoEnabled'));
+  }, [clearAutoRoundPause, flushPendingCallsWithPolicy, persistSettings, showToast]);
 
   const scanDomCalls = useCallback(
     (forceIncludeExisting = false) => {
@@ -530,11 +660,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         if (!isFirstTurnMigration) {
           processedSignaturesRef.current.clear();
           processedRepliesRef.current = new WeakMap();
+          pendingStableScanRef.current = null;
+          if (stableTimerRef.current) {
+            clearTimeout(stableTimerRef.current);
+            stableTimerRef.current = null;
+          }
           clearCountdown();
           // A new conversation is a fresh start for the automation budget too.
           autoRoundsRef.current = resetAutoRounds();
           setAutoRounds(autoRoundsRef.current);
-          setPendingCalls([]);
+          updatePendingCalls(() => []);
           setRecords([]);
           seedExistingHistoryCalls();
           return;
@@ -543,8 +678,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
       if (adapter.isGenerating()) return;
 
-      const newlyDetected: ParsedToolCall[] = [];
-      for (const { text, seen } of getAssistantBlocks()) {
+      const blocks = getAssistantBlocks();
+      const pendingValid: Array<{ call: ParsedToolCall; seen: SeenCalls; sig: string }> = [];
+      const pendingErrors: Array<{ call: ParsedToolCall; seen: SeenCalls; sig: string }> = [];
+
+      for (const { text, seen } of blocks) {
         for (const call of parseAnimaCalls(text)) {
           const sig = call.parseError ? call.rawBlock : callSignature(call);
           const previous = seen.get(sig);
@@ -552,46 +690,124 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             (!adapter.getLatestAssistantMessage || previous === 'history');
           if (previous && !recheckingHistory) continue;
           if (call.parseError) {
-            seen.set(sig, 'detected');
-            setRecords(prev => [{
-              id: call.id,
-              name: call.name,
-              arguments: call.arguments,
-              status: 'error',
-              resultText: call.parseError,
-              timestamp: Date.now(),
-            }, ...prev.filter(record => record.id !== call.id)]);
-            continue;
+            pendingErrors.push({ call, seen, sig });
+          } else {
+            pendingValid.push({ call, seen, sig });
           }
-          seen.set(sig, 'detected');
-          newlyDetected.push(call);
         }
       }
 
-      if (newlyDetected.length === 0) return;
+      if (pendingValid.length === 0 && pendingErrors.length === 0) {
+        pendingStableScanRef.current = null;
+        return;
+      }
 
-      const plan = resolveApprovalPlan(
-        newlyDetected,
-        approvalPolicyFromSettings(settingsRef.current),
-      );
+      if (!forceIncludeExisting) {
+        const snapshotText = blocks.map(b => b.text).join('\n\n---\n\n');
+        const now = Date.now();
+        const prevStable = pendingStableScanRef.current;
+        if (!prevStable || prevStable.text !== snapshotText) {
+          pendingStableScanRef.current = { text: snapshotText, since: now };
+          if (stableTimerRef.current) clearTimeout(stableTimerRef.current);
+          stableTimerRef.current = setTimeout(() => {
+            stableTimerRef.current = null;
+            scanDomCallsRef.current(false);
+          }, 320);
+          return;
+        }
+        if (now - prevStable.since < 300) {
+          if (!stableTimerRef.current) {
+            stableTimerRef.current = setTimeout(() => {
+              stableTimerRef.current = null;
+              scanDomCallsRef.current(false);
+            }, 310 - (now - prevStable.since));
+          }
+          return;
+        }
+      }
+
+      pendingStableScanRef.current = null;
+      if (stableTimerRef.current) {
+        clearTimeout(stableTimerRef.current);
+        stableTimerRef.current = null;
+      }
+
+      for (const item of pendingErrors) item.seen.set(item.sig, 'detected');
+      for (const item of pendingValid) item.seen.set(item.sig, 'detected');
+
+      const limit = settingsRef.current.maxAutoRounds;
+      let turnRoundRegistered = false;
+
+      if (pendingErrors.length > 0) {
+        const errorRecords: CallExecutionRecord[] = pendingErrors.map(item => ({
+          uid: nextUid(),
+          id: item.call.id,
+          name: item.call.name,
+          arguments: item.call.arguments,
+          status: 'error',
+          resultText: item.call.parseError,
+          isError: true,
+          timestamp: Date.now(),
+        }));
+        setRecords(prev => [...errorRecords, ...prev]);
+
+        if (settingsRef.current.autoInsert) {
+          const feedback = pendingErrors.map(item => formatParseErrorFeedback(item.call)).join('\n\n');
+          let allowSend = settingsRef.current.autoSend;
+          if (allowSend) {
+            if (!canAutoRun(autoRoundsRef.current, limit)) {
+              allowSend = false;
+            } else {
+              const { state, justPaused } = registerAutoRound(autoRoundsRef.current, limit);
+              autoRoundsRef.current = state;
+              setAutoRounds(state);
+              turnRoundRegistered = true;
+              if (justPaused) {
+                showToast(tRef.current('toastAutomationPaused', { limit }));
+              }
+            }
+          }
+          void insertAndMaybeSend(feedback, 'parse-error', getConversationKey(), allowSend);
+          showToast(tRef.current('toastParseErrorSent'));
+        }
+      }
+
+      if (pendingValid.length === 0) return;
+
+      const policy = approvalPolicyFromSettings(settingsRef.current);
+      const instantQueued: QueuedCall[] = [];
+      const countdownQueued: QueuedCall[] = [];
+      const manualQueued: QueuedCall[] = [];
+      let delayMs = 0;
+
+      for (const item of pendingValid) {
+        const queued: QueuedCall = { uid: nextUid(), call: item.call };
+        const resolved = resolveTier(item.call.name, policy);
+        if (resolved.tier === 'instant') {
+          instantQueued.push(queued);
+        } else if (resolved.tier === 'manual') {
+          manualQueued.push(queued);
+        } else {
+          countdownQueued.push(queued);
+          delayMs = Math.max(delayMs, resolved.delayMs);
+        }
+      }
 
       // The automation brake. Once the budget is spent, everything that would
       // have run on its own falls back to manual approval instead — the loop
       // stops advancing rather than stopping dead, so nothing is lost.
-      const limit = settingsRef.current.maxAutoRounds;
-      const braked = !canAutoRun(autoRoundsRef.current, limit);
-      const autoCalls = braked
-        ? [...(plan.countdown?.calls ?? []), ...plan.instant]
-        : [];
-      const manualCalls = [...plan.manual, ...autoCalls];
+      const braked = !turnRoundRegistered && !canAutoRun(autoRoundsRef.current, limit);
+      const autoToManual = braked ? [...countdownQueued, ...instantQueued] : [];
+      const allManual = [...manualQueued, ...autoToManual];
 
-      if (manualCalls.length > 0) {
-        setPendingCalls(prev => [...prev, ...manualCalls]);
+      if (allManual.length > 0) {
+        updatePendingCalls(prev => [...prev, ...allManual]);
         setRecords(prev => [
-          ...manualCalls.map(call => ({
-            id: call.id,
-            name: call.name,
-            arguments: call.arguments,
+          ...allManual.map(q => ({
+            uid: q.uid,
+            id: q.call.id,
+            name: q.call.name,
+            arguments: q.call.arguments,
             status: 'awaiting_approval' as const,
             timestamp: Date.now(),
           })),
@@ -603,7 +819,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
       // One assistant turn handled without a human is one round, whether it
       // went through the countdown or ran instantly.
-      if (plan.countdown || plan.instant.length > 0) {
+      if (!turnRoundRegistered && (countdownQueued.length > 0 || instantQueued.length > 0)) {
         const { state, justPaused } = registerAutoRound(autoRoundsRef.current, limit);
         autoRoundsRef.current = state;
         setAutoRounds(state);
@@ -612,25 +828,29 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         }
       }
 
-      if (plan.countdown) {
-        startCountdown(plan.countdown.calls, plan.countdown.delayMs);
+      if (countdownQueued.length > 0) {
+        startCountdown(countdownQueued, delayMs);
       }
 
-      if (plan.instant.length > 0) {
-        void runBatchAndInsert(plan.instant);
+      if (instantQueued.length > 0) {
+        void runBatchAndInsert(instantQueued);
       }
     },
     [
       adapter,
       clearCountdown,
       getAssistantBlocks,
+      insertAndMaybeSend,
       isActive,
+      nextUid,
       runBatchAndInsert,
-      showToast,
       seedExistingHistoryCalls,
+      showToast,
       startCountdown,
+      updatePendingCalls,
     ],
   );
+  scanDomCallsRef.current = scanDomCalls;
 
   const syncInlineChip = useCallback(() => {
     if (!inlineChipRef.current) {
@@ -678,10 +898,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
       frame ??= requestAnimationFrame(scan);
     };
     const observer = new MutationObserver(scheduleScan);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     const interval = setInterval(() => {
       if (isActive()) scheduleScan();
-    }, 1500);
+    }, 600);
     return () => {
       observer.disconnect();
       clearInterval(interval);
@@ -759,7 +979,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         `User DENIED capability request (${grant.action.kind}). Do not retry without explicit user instruction.`,
         true,
       );
-      insertAndMaybeSend(block);
+      await insertAndMaybeSend(block);
     } finally {
       setBusyGrantId(null);
     }
@@ -820,15 +1040,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
   // Approving or denying is a human in the loop, which is exactly what the
   // brake was waiting for: give the budget back.
-  const handleApproveCall = (call: ParsedToolCall) => {
-    setPendingCalls(prev => prev.filter(c => c.id !== call.id));
+  const handleApproveCall = (queued: QueuedCall) => {
+    updatePendingCalls(prev => prev.filter(c => c.uid !== queued.uid));
     clearAutoRoundPause();
-    void runBatchAndInsert([call]);
+    void runBatchAndInsert([queued]);
   };
 
-  const handleDenyCall = (call: ParsedToolCall) => {
+  const handleApproveAndAutoAllow = () => {
+    enableFullAuto();
+  };
+
+  const handleDenyCall = (queued: QueuedCall) => {
     clearAutoRoundPause();
-    rejectCalls([call], DENY_REASON);
+    rejectCalls([queued], DENY_REASON);
   };
 
   const filteredTools = useMemo(() => {
@@ -978,6 +1202,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         snapshot.daemonVersion ? `v${snapshot.daemonVersion}` : t('versionUnknown')
       }`;
   const brakeOn = isBrakeEnabled(settings.maxAutoRounds);
+  const isFullAuto =
+    settings.approvalMode === 'instant' &&
+    !settings.confirmHighRisk &&
+    settings.autoInsert &&
+    settings.autoSend;
 
   /**
    * The cancel affordance has to be reachable without opening the drawer,
@@ -1206,22 +1435,25 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                   <span>{t('awaitingApproval')}</span>
                   <span>{pendingCalls.length}</span>
                 </div>
-                {pendingCalls.map(call => (
-                  <div key={call.id} style={{ padding: '6px 0', borderTop: '1px solid rgba(148,163,184,0.12)' }}>
+                {pendingCalls.map(queued => (
+                  <div key={queued.uid} style={{ padding: '6px 0', borderTop: '1px solid rgba(148,163,184,0.12)' }}>
                     <div style={{ fontWeight: 600 }}>
-                      {call.name}{' '}
-                      {HIGH_RISK_TOOLS.has(call.name) && (
+                      {queued.call.name}{' '}
+                      {HIGH_RISK_TOOLS.has(queued.call.name) && (
                         <span className="anima-badge" style={{ background: 'rgba(244,63,94,0.2)', color: '#fda4af' }}>
                           {t('highRisk')}
                         </span>
                       )}
                     </div>
-                    <pre className="anima-pre">{JSON.stringify(call.arguments, null, 2)}</pre>
-                    <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                      <button className="anima-btn primary" onClick={() => handleApproveCall(call)}>
+                    <pre className="anima-pre">{JSON.stringify(queued.call.arguments, null, 2)}</pre>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                      <button className="anima-btn primary" onClick={() => handleApproveCall(queued)}>
                         {t('approveAndRun')}
                       </button>
-                      <button className="anima-btn danger" onClick={() => handleDenyCall(call)}>
+                      <button className="anima-btn" onClick={handleApproveAndAutoAllow}>
+                        {t('approveAndAutoAllow')}
+                      </button>
+                      <button className="anima-btn danger" onClick={() => handleDenyCall(queued)}>
                         {t('deny')}
                       </button>
                     </div>
@@ -1236,7 +1468,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               </div>
             ) : (
               records.map(rec => (
-                <div key={rec.id} className="anima-card">
+                <div key={rec.uid} className="anima-card">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <strong>{rec.name}</strong>
                     <span className="anima-badge builtin">
@@ -1357,10 +1589,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                 style={{ marginTop: 4 }}
                 value={settings.language}
                 onChange={e =>
-                  setSettings(s => ({
-                    ...s,
-                    language: e.target.value as LanguagePreference,
-                  }))
+                  persistSettings({ language: e.target.value as LanguagePreference })
                 }
               >
                 {LANGUAGE_OPTIONS.map(opt => (
@@ -1371,6 +1600,43 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               </select>
             </label>
 
+            <div
+              style={{
+                padding: 8,
+                borderRadius: 8,
+                background: isFullAuto ? 'rgba(6, 182, 212, 0.12)' : 'rgba(124, 58, 237, 0.1)',
+                border: `1px solid ${
+                  isFullAuto ? 'rgba(34, 211, 238, 0.45)' : 'rgba(167, 139, 250, 0.35)'
+                }`,
+              }}
+            >
+              <div className="anima-group-title" style={{ marginBottom: 4, color: isFullAuto ? '#67e8f9' : '#ddd6fe' }}>
+                <span>{t('fullAutoTitle')}</span>
+              </div>
+              <div style={{ fontSize: 11, color: '#cbd5e1', marginBottom: 6 }}>
+                {isFullAuto ? t('fullAutoActive') : t('fullAutoDesc')}
+              </div>
+              {isFullAuto ? (
+                <button
+                  className="anima-btn"
+                  onClick={() => {
+                    persistSettings({
+                      approvalMode: 'countdown',
+                      autoExecute: false,
+                      confirmHighRisk: true,
+                    });
+                    showToast(t('toastFullAutoDisabled'));
+                  }}
+                >
+                  {t('fullAutoDisable')}
+                </button>
+              ) : (
+                <button className="anima-btn primary" onClick={enableFullAuto}>
+                  {t('fullAutoEnable')}
+                </button>
+              )}
+            </div>
+
             <label style={{ fontSize: 12 }}>
               {t('approvalMode')}
               <select
@@ -1379,11 +1645,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                 value={settings.approvalMode}
                 onChange={e => {
                   const approvalMode = e.target.value as ApprovalMode;
-                  setSettings(s => ({
-                    ...s,
+                  const next = persistSettings({
                     approvalMode,
                     autoExecute: approvalMode === 'instant',
-                  }));
+                  });
+                  flushPendingCallsWithPolicy(next);
                 }}
               >
                 <option value="manual">{t('modeManual')}</option>
@@ -1391,6 +1657,31 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                 <option value="instant">{t('modeInstant')}</option>
               </select>
             </label>
+
+            {settings.approvalMode !== 'manual' && settings.confirmHighRisk && (
+              <div
+                style={{
+                  padding: 8,
+                  borderRadius: 8,
+                  background: 'rgba(251, 191, 36, 0.1)',
+                  border: '1px solid rgba(251, 191, 36, 0.4)',
+                  fontSize: 11,
+                  color: '#fde68a',
+                }}
+              >
+                <div>{t('highRiskStillBlockedHint')}</div>
+                <button
+                  className="anima-btn"
+                  style={{ marginTop: 6 }}
+                  onClick={() => {
+                    const next = persistSettings({ confirmHighRisk: false });
+                    flushPendingCallsWithPolicy(next);
+                  }}
+                >
+                  {t('disableHighRiskGuard')}
+                </button>
+              </div>
+            )}
 
             {settings.approvalMode === 'countdown' && (
               <>
@@ -1405,13 +1696,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                     style={{ marginTop: 4 }}
                     value={settings.countdownMs}
                     onChange={e =>
-                      setSettings(s => ({
-                        ...s,
+                      persistSettings({
                         countdownMs: clampCountdownMs(
                           e.target.value,
                           DEFAULT_BRIDGE_SETTINGS.countdownMs,
                         ),
-                      }))
+                      })
                     }
                   />
                 </label>
@@ -1428,13 +1718,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                       style={{ marginTop: 4 }}
                       value={settings.highRiskCountdownMs}
                       onChange={e =>
-                        setSettings(s => ({
-                          ...s,
+                        persistSettings({
                           highRiskCountdownMs: clampCountdownMs(
                             e.target.value,
                             DEFAULT_BRIDGE_SETTINGS.highRiskCountdownMs,
                           ),
-                        }))
+                        })
                       }
                     />
                   </label>
@@ -1445,9 +1734,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                   <input
                     type="checkbox"
                     checked={settings.readOnlyInstant}
-                    onChange={e =>
-                      setSettings(s => ({ ...s, readOnlyInstant: e.target.checked }))
-                    }
+                    onChange={e => {
+                      const next = persistSettings({ readOnlyInstant: e.target.checked });
+                      flushPendingCallsWithPolicy(next);
+                    }}
                   />
                 </label>
               </>
@@ -1464,10 +1754,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                 style={{ marginTop: 4 }}
                 value={settings.maxAutoRounds}
                 onChange={e =>
-                  setSettings(s => ({
-                    ...s,
+                  persistSettings({
                     maxAutoRounds: clampMaxAutoRounds(e.target.value),
-                  }))
+                  })
                 }
               />
               <div style={{ marginTop: 3, fontSize: 11, color: '#94a3b8' }}>
@@ -1491,7 +1780,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               <input
                 type="checkbox"
                 checked={settings.confirmHighRisk}
-                onChange={e => setSettings(s => ({ ...s, confirmHighRisk: e.target.checked }))}
+                onChange={e => {
+                  const next = persistSettings({ confirmHighRisk: e.target.checked });
+                  flushPendingCallsWithPolicy(next);
+                }}
               />
             </label>
 
@@ -1500,7 +1792,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               <input
                 type="checkbox"
                 checked={settings.autoInsert}
-                onChange={e => setSettings(s => ({ ...s, autoInsert: e.target.checked }))}
+                onChange={e => persistSettings({ autoInsert: e.target.checked })}
               />
             </label>
 
@@ -1509,7 +1801,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               <input
                 type="checkbox"
                 checked={settings.autoSend}
-                onChange={e => setSettings(s => ({ ...s, autoSend: e.target.checked }))}
+                onChange={e => persistSettings({ autoSend: e.target.checked })}
               />
             </label>
 
@@ -1518,7 +1810,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               <input
                 type="checkbox"
                 checked={settings.showInlineChip}
-                onChange={e => setSettings(s => ({ ...s, showInlineChip: e.target.checked }))}
+                onChange={e => persistSettings({ showInlineChip: e.target.checked })}
               />
             </label>
 
@@ -1528,7 +1820,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                 type="checkbox"
                 checked={settings.autoAttachLargeResults}
                 onChange={e =>
-                  setSettings(s => ({ ...s, autoAttachLargeResults: e.target.checked }))
+                  persistSettings({ autoAttachLargeResults: e.target.checked })
                 }
               />
             </label>
@@ -1544,10 +1836,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                   style={{ marginTop: 4 }}
                   value={settings.largeResultThreshold}
                   onChange={e =>
-                    setSettings(s => ({
-                      ...s,
+                    persistSettings({
                       largeResultThreshold: Math.max(2000, Number(e.target.value) || 12000),
-                    }))
+                    })
                   }
                 />
               </label>
@@ -1558,7 +1849,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               <input
                 type="checkbox"
                 checked={settings.bm25Routing}
-                onChange={e => setSettings(s => ({ ...s, bm25Routing: e.target.checked }))}
+                onChange={e => persistSettings({ bm25Routing: e.target.checked })}
               />
             </label>
 
@@ -1573,7 +1864,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                   style={{ marginTop: 4 }}
                   value={settings.bm25TopK}
                   onChange={e =>
-                    setSettings(s => ({ ...s, bm25TopK: Math.max(3, Number(e.target.value) || 15) }))
+                    persistSettings({ bm25TopK: Math.max(3, Number(e.target.value) || 15) })
                   }
                 />
               </label>

@@ -51,6 +51,7 @@ const en = {
   awaitingApproval: 'Awaiting Approval',
   highRisk: 'high-risk',
   approveAndRun: 'Approve & Run',
+  approveAndAutoAllow: 'Approve & Enable Full Auto',
   deny: 'Deny',
   noToolCalls: 'No tool calls recorded in this conversation yet. Click “Insert Tools” below to equip the model.',
 
@@ -105,6 +106,16 @@ const en = {
   resumeAutomation: 'Resume automation',
   autoRoundsBadge: 'auto {used}/{limit}',
 
+  // Full Auto preset & high-risk guard hint
+  fullAutoTitle: 'Full Auto Mode',
+  fullAutoActive: 'Active — runs all tools (including exec/delete/forge), inserts results, and sends automatically.',
+  fullAutoDesc: 'One click to turn on Instant execution, allow high-risk tools (exec/delete/forge), auto-insert, and auto-send.',
+  fullAutoEnable: 'Enable Full Auto',
+  fullAutoDisable: 'Switch to Guided Countdown',
+  highRiskStillBlockedHint:
+    'High-risk tools (exec_command, delete_file, forge_tool, unforge_tool) still require manual approval while the guard below is checked.',
+  disableHighRiskGuard: 'Allow high-risk tools automatically',
+
   // Toasts
   toastSaved: 'Saved & reconnecting...',
   toastAutoSendSkipped: 'Auto-send skipped. The result was inserted into the composer.',
@@ -114,6 +125,9 @@ const en = {
   toastCapabilityDenied: 'Capability request denied',
   toastAutomationPaused: 'Automation paused after {limit} auto-runs. Approve to continue.',
   toastAutomationResumed: 'Automation resumed.',
+  toastFullAutoEnabled: 'Full Auto enabled — running automatically now.',
+  toastFullAutoDisabled: 'Switched to Countdown with high-risk confirmation.',
+  toastParseErrorSent: 'Detected invalid tool call JSON — sent format correction prompt.',
 };
 
 /** Every translatable string, keyed by id. */
@@ -147,6 +161,7 @@ const zhTW: Partial<Messages> = {
   awaitingApproval: '等待審批',
   highRisk: '高風險',
   approveAndRun: '批准並執行',
+  approveAndAutoAllow: '批准並開啟全自動',
   deny: '拒絕',
   noToolCalls: '這個對話還沒有工具呼叫紀錄。點下方的「Insert Tools」把工具交給模型。',
 
@@ -194,6 +209,15 @@ const zhTW: Partial<Messages> = {
   resumeAutomation: '恢復自動化',
   autoRoundsBadge: '自動 {used}/{limit}',
 
+  fullAutoTitle: '全自動模式',
+  fullAutoActive: '已啟用 — 所有工具（含 exec/delete/forge）偵測後立即執行、插入結果並自動送出。',
+  fullAutoDesc: '一鍵開啟「立即執行 + 允許高風險工具（exec/delete/forge）+ 自動插入 + 自動送出」。',
+  fullAutoEnable: '一鍵開啟全自動',
+  fullAutoDisable: '切換回倒數確認',
+  highRiskStillBlockedHint:
+    '下方「高風險工具一律需要審批」仍處於勾選狀態，因此 exec_command、delete_file、forge_tool、unforge_tool 仍會停在手動批准。',
+  disableHighRiskGuard: '允許高風險工具自動執行',
+
   toastSaved: '已儲存，重新連線中…',
   toastAutoSendSkipped: '已略過自動送出，結果已插入輸入框。',
   toastResultLeft: '結果留在輸入框，請確認後再送出。',
@@ -202,6 +226,9 @@ const zhTW: Partial<Messages> = {
   toastCapabilityDenied: '能力請求已拒絕',
   toastAutomationPaused: '已連續自動執行 {limit} 輪，自動化暫停。批准後繼續。',
   toastAutomationResumed: '自動化已恢復。',
+  toastFullAutoEnabled: '已開啟全自動模式，待執行的呼叫將自動繼續。',
+  toastFullAutoDisabled: '已切換為倒數模式並啟用高風險確認。',
+  toastParseErrorSent: '偵測到無效的工具呼叫 JSON，已回傳格式修正提示。',
 };
 
 const zhCN: Partial<Messages> = {
@@ -231,6 +258,7 @@ const zhCN: Partial<Messages> = {
   awaitingApproval: '等待审批',
   highRisk: '高风险',
   approveAndRun: '批准并执行',
+  approveAndAutoAllow: '批准并开启全自动',
   deny: '拒绝',
   noToolCalls: '本对话还没有工具调用记录。点下方的「Insert Tools」把工具交给模型。',
 
@@ -278,6 +306,15 @@ const zhCN: Partial<Messages> = {
   resumeAutomation: '恢复自动化',
   autoRoundsBadge: '自动 {used}/{limit}',
 
+  fullAutoTitle: '全自动模式',
+  fullAutoActive: '已启用 — 所有工具（含 exec/delete/forge）检测后立即执行、插入结果并自动发送。',
+  fullAutoDesc: '一键开启「立即执行 + 允许高风险工具（exec/delete/forge）+ 自动插入 + 自动发送」。',
+  fullAutoEnable: '一键开启全自动',
+  fullAutoDisable: '切换回倒计时确认',
+  highRiskStillBlockedHint:
+    '下方「exec / delete / forge 一律需要审批」仍处于勾选状态，因此 exec_command、delete_file、forge_tool、unforge_tool 仍需手动批准。',
+  disableHighRiskGuard: '允许高风险工具自动执行',
+
   toastSaved: '已保存，正在重连…',
   toastAutoSendSkipped: '已跳过自动发送，结果已插入输入框。',
   toastResultLeft: '结果留在输入框，请确认后再发送。',
@@ -286,6 +323,9 @@ const zhCN: Partial<Messages> = {
   toastCapabilityDenied: '能力请求已拒绝',
   toastAutomationPaused: '已连续自动执行 {limit} 轮，自动化暂停。批准后继续。',
   toastAutomationResumed: '自动化已恢复。',
+  toastFullAutoEnabled: '已开启全自动模式，待审批的调用将自动继续执行。',
+  toastFullAutoDisabled: '已切换为倒计时模式并开启高风险确认。',
+  toastParseErrorSent: '检测到无效的工具调用 JSON，已反馈格式修正提示。',
 };
 
 const es: Partial<Messages> = {
@@ -315,6 +355,7 @@ const es: Partial<Messages> = {
   awaitingApproval: 'Esperando aprobación',
   highRisk: 'alto riesgo',
   approveAndRun: 'Aprobar y ejecutar',
+  approveAndAutoAllow: 'Aprobar y activar Auto total',
   deny: 'Denegar',
   noToolCalls: 'Aún no hay llamadas en esta conversación. Pulsa «Insert Tools» abajo para equipar al modelo.',
 
@@ -363,6 +404,15 @@ const es: Partial<Messages> = {
   resumeAutomation: 'Reanudar automatización',
   autoRoundsBadge: 'auto {used}/{limit}',
 
+  fullAutoTitle: 'Modo automático total',
+  fullAutoActive: 'Activo — ejecuta todas las herramientas (incluidas exec/delete/forge), inserta resultados y envía automáticamente.',
+  fullAutoDesc: 'Activa con un clic ejecución instantánea, herramientas de alto riesgo, autoinserción y autoenvío.',
+  fullAutoEnable: 'Activar Auto total',
+  fullAutoDisable: 'Volver a cuenta atrás guiada',
+  highRiskStillBlockedHint:
+    'Las herramientas de alto riesgo (exec_command, delete_file, forge_tool, unforge_tool) siguen pidiendo aprobación manual mientras la casilla de abajo esté marcada.',
+  disableHighRiskGuard: 'Permitir herramientas de alto riesgo',
+
   toastSaved: 'Guardado, reconectando…',
   toastAutoSendSkipped: 'Envío automático omitido. El resultado quedó en el compositor.',
   toastResultLeft: 'El resultado quedó en el compositor. Revísalo antes de enviar.',
@@ -371,6 +421,9 @@ const es: Partial<Messages> = {
   toastCapabilityDenied: 'Solicitud de capacidad denegada',
   toastAutomationPaused: 'Automatización en pausa tras {limit} ejecuciones. Aprueba para continuar.',
   toastAutomationResumed: 'Automatización reanudada.',
+  toastFullAutoEnabled: 'Auto total activado: ejecutando llamadas pendientes.',
+  toastFullAutoDisabled: 'Cambiado a cuenta atrás con confirmación de alto riesgo.',
+  toastParseErrorSent: 'JSON de herramienta inválido detectado; se envió aviso de corrección.',
 };
 
 const CATALOGUE: Record<Locale, Partial<Messages>> = {

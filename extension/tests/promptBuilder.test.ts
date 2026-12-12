@@ -36,7 +36,8 @@ test('builds compact instructions with origin tags and optional markers', () => 
   ];
 
   const text = buildAnimaInstructions(tools, 'count words in file');
-  assert.match(text, /<anima_call id="c1" name="tool_name">/);
+  assert.match(text, /```xml\n<anima_call id="c1" name="tool_name">/);
+  assert.match(text, /<\/anima_call>\n```/);
   assert.match(text, /Showing top 3 BM25-routed tools/);
   assert.match(text, /read_file\(path:string, start_line\?:integer\)/);
   assert.match(text, /word_count\(text:string\) \[forged\]/);

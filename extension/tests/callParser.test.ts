@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatToolResultBlock, parseAnimaCalls } from '../src/shared/callParser.ts';
+import {
+  formatParseErrorFeedback,
+  formatToolResultBlock,
+  parseAnimaCalls,
+} from '../src/shared/callParser.ts';
+import { buildAnimaInstructions } from '../src/shared/promptBuilder.ts';
 
 test('parses single and multiple <anima_call> blocks cleanly', () => {
   const text = [
@@ -68,4 +73,44 @@ test('ignores [Anima Local MCP Tools] instruction echoes and template placeholde
   assert.equal(calls[0].id, 'real_1');
   assert.equal(calls[0].name, 'list_dir');
   assert.deepEqual(calls[0].arguments, { path: '.' });
+});
+
+test('ignores echoed fenced buildAnimaInstructions output', () => {
+  const echoed = buildAnimaInstructions([
+    {
+      name: 'read_file',
+      description: 'Read file',
+      origin: 'builtin',
+      inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+    },
+  ]);
+  assert.equal(parseAnimaCalls(echoed).length, 0);
+});
+
+test('parses fenced xml blocks, smart quotes, and NBSP/zero-width structural whitespace without altering string values', () => {
+  const text = [
+    '```xml',
+    '<anima_call id=\u201cc1\u201d name=\u2018write_file\u2019>',
+    '{\u00A0"path":\u200B"a.txt",\u00A0"content":\u00A0"keep\u00A0nbsp\u200Bhere"\uFEFF}',
+    '</anima_call>',
+    '```',
+  ].join('\n');
+
+  const calls = parseAnimaCalls(text);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].parseError, undefined);
+  assert.equal(calls[0].id, 'c1');
+  assert.equal(calls[0].name, 'write_file');
+  assert.deepEqual(calls[0].arguments, {
+    path: 'a.txt',
+    content: 'keep\u00A0nbsp\u200Bhere',
+  });
+});
+
+test('formatParseErrorFeedback produces an actionable <anima_result> error block', () => {
+  const [bad] = parseAnimaCalls('<anima_call id="c1" name="write_file">{broken}</anima_call>');
+  const feedback = formatParseErrorFeedback(bad);
+  assert.match(feedback, /<anima_result id="c1" name="write_file" status="error">/);
+  assert.match(feedback, /Invalid JSON/);
+  assert.match(feedback, /```xml/);
 });

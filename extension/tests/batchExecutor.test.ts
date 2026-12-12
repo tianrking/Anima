@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   executeBatchCalls,
   formatAuthorizedCapabilityResult,
+  isComposerEffectivelyEmpty,
   prepareResultDelivery,
   shouldAutoSendAfterInsert,
 } from '../src/shared/batchExecutor.ts';
@@ -42,6 +43,23 @@ test('auto-send tolerates editor line breaks and requires the complete result in
   assert.equal(shouldAutoSendAfterInsert('', 'my note\n' + inserted, inserted), false);
   assert.equal(shouldAutoSendAfterInsert('', inserted.replace('ok\n', 'edited\n'), inserted), false);
   assert.equal(shouldAutoSendAfterInsert('', '', ''), false);
+});
+
+test('auto-send handles NBSP, zero-width placeholders, and collapsed multi-space output', () => {
+  assert.equal(isComposerEffectivelyEmpty('\u200B\u00A0\n '), true);
+  assert.equal(isComposerEffectivelyEmpty('\u200Bdraft'), false);
+
+  const inserted = '<anima_result id="c1" name="exec_command" status="ok">\nFilesystem   Size   Avail\n/dev/disk3   460Gi  164Gi\n</anima_result>';
+  const quillRendered = inserted
+    .replace(/ /g, '\u00A0')
+    .replace(/\n/g, '\n\n') + '\u200B';
+
+  assert.equal(shouldAutoSendAfterInsert('\u200B\u00A0', quillRendered, inserted), true);
+  assert.equal(shouldAutoSendAfterInsert('user note', quillRendered, inserted), false);
+  assert.equal(
+    shouldAutoSendAfterInsert('', '<anima_result id="c1" name="exec_command" status="ok">\n\tFilesystem\tSize\tAvail\n/dev/disk3 460Gi 164Gi\n</anima_result>', inserted),
+    true,
+  );
 });
 
 test('formatAuthorizedCapabilityResult formats newly authorized roots and tools', () => {

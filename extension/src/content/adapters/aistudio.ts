@@ -55,7 +55,7 @@ const NEW_AISTUDIO_ROUTES = new Set([
 
 const SEND_ICONS = new Set(['send', 'arrow_upward', 'arrow_upward_alt', 'play_arrow', 'north']);
 const STOP_ICONS = new Set(['stop', 'stop_circle', 'pause', 'pause_circle', 'square', 'crop_square']);
-const SEND_LABEL_RE = /^(run|send|build|submit|运行|執行|发送|傳送|构建|建置|ejecutar|enviar)/i;
+const SEND_LABEL_RE = /^(run|send|build|submit|运行|運行|执行|執行|发送|發送|傳送|传送|送出|提交|构建|建置|ejecutar|enviar)/i;
 const STOP_LABEL_RE = /(stop|cancel|停止|中止|detener)/i;
 
 function normalizeAiStudioPath(pathname: string): string {
@@ -176,6 +176,15 @@ const AISTUDIO_INLINE_APPS_ANCHORS = [
   'ms-applet-generator-form .actions',
 ];
 
+function getLatestAiStudioAssistantMessage(): { source: Element; text: string } | null {
+  for (const sel of AISTUDIO_MESSAGE_SELECTORS) {
+    const source = Array.from(document.querySelectorAll(sel)).pop();
+    if (!source) continue;
+    return { source, text: readTextExcludingThoughts(source) };
+  }
+  return null;
+}
+
 const AISTUDIO_DROP_ZONES = [
   '.prompt-box-container',
   'ms-prompt-box',
@@ -225,6 +234,7 @@ export const aiStudioAdapter: SiteAdapter = {
     }
     return false;
   },
+  getLatestAssistantMessage: getLatestAiStudioAssistantMessage,
   getLatestAssistantTexts: () => {
     const results: string[] = [];
     for (const sel of AISTUDIO_MESSAGE_SELECTORS) {

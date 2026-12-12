@@ -1,5 +1,7 @@
+import { isComposerEffectivelyEmpty } from '../../shared/batchExecutor.ts';
 import {
   attachFileToDom,
+  dispatchPlainEnter,
   extractMaterialIconName,
   findFirstVisible,
   isButtonEnabled,
@@ -44,7 +46,7 @@ const NON_SEND_ICON_NAMES = new Set([
   'more_horiz',
 ]);
 
-const SEND_LABEL_RE = /^(send|submit|发送|傳送|送信|enviar)/i;
+const SEND_LABEL_RE = /^(send|submit|发送|發送|傳送|传送|送出|提交|送信|enviar)/i;
 const STOP_LABEL_RE = /(stop|cancel|停止|中止|detener)/i;
 
 function normalizeGeminiPath(pathname: string): string {
@@ -88,7 +90,14 @@ export function classifyGeminiButtonIconOrLabel(
     if (SEND_ICON_NAMES.has(iconName)) return 'send';
   }
   const label = ariaLabel.trim();
-  if (STOP_LABEL_RE.test(label) || classListText.includes('stop-button')) return 'stop';
+  if (
+    STOP_LABEL_RE.test(label) ||
+    classListText.includes('stop-button') ||
+    classListText.includes('stop-icon') ||
+    /(^|\s)stop(\s|$)/.test(classListText)
+  ) {
+    return 'stop';
+  }
   if (SEND_LABEL_RE.test(label) || classListText.includes('send-button')) return 'send';
   return 'other';
 }
@@ -102,16 +111,22 @@ function findGeminiInput(): Element | null {
   return null;
 }
 
+function isGeminiStopButtonElement(btn: Element): boolean {
+  return Boolean(btn.querySelector('.stop-icon, [fonticon="stop"], [data-mat-icon-name="stop"]'));
+}
+
 function findGeminiComposerButton(role: 'send' | 'stop'): HTMLButtonElement | null {
   let root = findGeminiInput()?.closest(GEMINI_COMPOSER_ROOT_SELECTOR);
   while (root) {
     for (const btn of root.querySelectorAll('button')) {
       if (!isElementVisible(btn) || btn.getClientRects().length === 0) continue;
-      const buttonRole = classifyGeminiButtonIconOrLabel(
-        extractMaterialIconName(btn),
-        btn.getAttribute('aria-label') ?? btn.getAttribute('mattooltip') ?? '',
-        btn.className,
-      );
+      const buttonRole = isGeminiStopButtonElement(btn)
+        ? 'stop'
+        : classifyGeminiButtonIconOrLabel(
+            extractMaterialIconName(btn),
+            btn.getAttribute('aria-label') ?? btn.getAttribute('mattooltip') ?? '',
+            btn.className,
+          );
       if (buttonRole === role) return btn;
     }
     root = root.parentElement?.closest(GEMINI_COMPOSER_ROOT_SELECTOR);
@@ -121,8 +136,11 @@ function findGeminiComposerButton(role: 'send' | 'stop'): HTMLButtonElement | nu
 
 function isGeminiGeneratingNow(): boolean {
   if (findGeminiComposerButton('stop')) return true;
-  return Array.from(document.querySelectorAll('button.stop-button')).some(
-    btn => isElementVisible(btn) && btn.getClientRects().length > 0,
+  return Array.from(document.querySelectorAll('button')).some(
+    btn =>
+      isElementVisible(btn) &&
+      btn.getClientRects().length > 0 &&
+      (btn.classList.contains('stop-button') || isGeminiStopButtonElement(btn)),
   );
 }
 
@@ -172,12 +190,15 @@ export const geminiAdapter: SiteAdapter = {
     btn!.click();
     return true;
   },
-  clickSendAsync: (timeoutMs, canSend = () => true) => {
+  clickSendAsync: (timeoutMs = 5000, canSend = () => true) => {
     const started = Date.now();
     let lastClick = 0;
+    let enterFallbackTried = false;
     return pollUntil(() => {
       const generating = isGeminiGeneratingNow();
-      if (lastClick && (generating || !readEditor(findGeminiInput()).trim())) return true;
+      if (lastClick && (generating || isComposerEffectivelyEmpty(readEditor(findGeminiInput())))) {
+        return true;
+      }
 
       // The button may be enabled before Gemini has accepted Quill's input.
       // Give the composer time to settle, and treat a click as an attempt only.
@@ -186,9 +207,18 @@ export const geminiAdapter: SiteAdapter = {
       if (waiting || generating || !canSend()) return false;
 
       const btn = findGeminiComposerButton('send');
-      if (!isButtonEnabled(btn)) return false;
-      lastClick = now;
-      btn!.click();
+      if (isButtonEnabled(btn)) {
+        lastClick = now;
+        btn!.click();
+        return false;
+      }
+
+      if (!enterFallbackTried && now - started >= 1800) {
+        enterFallbackTried = true;
+        if (dispatchPlainEnter(findGeminiInput())) {
+          lastClick = now;
+        }
+      }
       return false;
     }, timeoutMs);
   },

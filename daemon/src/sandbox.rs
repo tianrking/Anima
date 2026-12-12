@@ -101,9 +101,16 @@ impl PathSandbox {
         if self.roots.iter().any(|root| canonical.starts_with(root)) {
             return Ok(());
         }
+        let roots_list = self
+            .roots
+            .iter()
+            .map(|r| r.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         bail!(
-            "path '{}' escapes configured allowed_roots",
-            canonical.display()
+            "path '{}' escapes configured allowed_roots ([{}]). Call propose_capability with kind=\"add_root\" to request access to another directory.",
+            canonical.display(),
+            roots_list
         )
     }
 

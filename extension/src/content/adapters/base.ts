@@ -1,3 +1,4 @@
+import { isComposerEffectivelyEmpty } from '../../shared/batchExecutor.ts';
 import {
   attachFileToDom,
   findFirstVisible,
@@ -67,8 +68,31 @@ export function createSiteAdapter(spec: DeclarativeSiteSpec): SiteAdapter {
       }),
     getInlineAnchor: () => findFirstVisible(spec.inlineAnchorSelectors ?? []),
     clickSend: clickSendOnce,
-    clickSendAsync: (timeoutMs, canSend = () => true) =>
-      pollUntil(() => canSend() && !isGeneratingNow() && clickSendOnce(), timeoutMs),
+    clickSendAsync: (timeoutMs = 5000, canSend = () => true) => {
+      const started = Date.now();
+      let lastClick = 0;
+      return pollUntil(() => {
+        const generating = isGeneratingNow();
+        if (lastClick && (generating || isComposerEffectivelyEmpty(readEditor(findInput())))) {
+          return true;
+        }
+        const now = Date.now();
+        const waiting = now - started < 150 || (lastClick > 0 && now - lastClick < 600);
+        if (waiting || generating || !canSend()) return false;
+        if (clickSendOnce()) {
+          lastClick = now;
+        }
+        return false;
+      }, timeoutMs);
+    },
+    getLatestAssistantMessage: () => {
+      for (const sel of spec.messageSelectors) {
+        const source = Array.from(document.querySelectorAll(sel)).pop();
+        if (!source) continue;
+        return { source, text: readTextExcludingThoughts(source) };
+      }
+      return null;
+    },
     getLatestAssistantTexts: () => {
       const results: string[] = [];
       for (const sel of spec.messageSelectors) {

@@ -50,17 +50,38 @@ export async function executeBatchCalls(
 }
 
 /**
- * Rich-text editors may add blank lines around block elements. Only send when
- * the composer contains the complete result and was empty before insertion.
+ * Returns true when an editor contains nothing beyond whitespace, NBSP, or zero-width placeholders.
+ */
+export function isComposerEffectivelyEmpty(text: string): boolean {
+  return text.replace(/[\u200B\u200C\u200D\uFEFF\u00A0]/g, '').trim().length === 0;
+}
+
+function normalizeComposerText(text: string): string {
+  return text
+    .replace(/[\u200B\u200C\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(line => line.length > 0)
+    .join('\n');
+}
+
+/**
+ * Rich-text editors may add blank lines, NBSPs, or zero-width placeholders.
+ * Only send when the composer contains the complete result and was empty before insertion.
  */
 export function shouldAutoSendAfterInsert(
   inputBeforeInsert: string,
   inputAfterInsert: string,
   insertedText: string,
 ): boolean {
-  const normalize = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n{2,}/g, '\n').trim();
-  const expected = normalize(insertedText);
-  return !inputBeforeInsert.trim() && expected.length > 0 && normalize(inputAfterInsert) === expected;
+  const expected = normalizeComposerText(insertedText);
+  return (
+    isComposerEffectivelyEmpty(inputBeforeInsert) &&
+    expected.length > 0 &&
+    normalizeComposerText(inputAfterInsert) === expected
+  );
 }
 
 /**
