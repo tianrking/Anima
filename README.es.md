@@ -59,7 +59,7 @@ Funciona en **14 sitios de chat**: Gemini y Google AI Studio como ciudadanos de 
 
 ## Demo en vivo y capturas
 
-Ejecución real de extremo a extremo en Chrome contra el daemon Rust (`127.0.0.1:3006`, con interfaz en inglés): pulsa el chip **MCP** en línea para equipar herramientas, envía un prompt, observa cómo `list_dir` de solo lectura corre al instante mientras `exec_command` de alto riesgo se detiene en aprobación, pulsa **Approve & Enable Full Auto** y comprueba la autoinserción, el autoenvío y la respuesta final.
+Ejecución real de extremo a extremo en `gemini.google.com` contra el daemon Rust local (`127.0.0.1:3006`, interfaz en inglés, reproducción a 3×): abre **Anima Bridge**, pulsa **Insert Tools (14)**, consulta la batería con la herramienta forjada `get_battery_quick` en modo automático y luego pide crear una carpeta local (`exec_command` falla en la ruta inicial, devuelve el error y `cwd`, Gemini se autocorrige y crea la carpeta, verificado en Terminal de macOS).
 
 <div align="center">
 
@@ -87,7 +87,7 @@ Ejecución real de extremo a extremo en Chrome contra el daemon Rust (`127.0.0.1
   <tr>
     <td width="50%" valign="top">
       <strong>3. Registro de actividad y auditoría</strong><br />
-      <sub>Ejecuciones completadas con salida real, registro JSONL del daemon desplegado y resumen final del modelo.</sub><br /><br />
+      <sub>Ejecuciones completadas con salida real, bucle automático de recuperación ante errores y respuesta final verificada del modelo.</sub><br /><br />
       <img src="assets/screenshot-activity.png" alt="Anima Bridge Activity and Audit" />
     </td>
     <td width="50%" valign="top">

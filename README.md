@@ -59,7 +59,7 @@ Works on **14 chat sites** — Gemini and Google AI Studio are first-class, plus
 
 ## Live Demo
 
-End-to-end run in Chrome against the live Rust daemon (`127.0.0.1:3006`): click the inline **MCP** chip to equip tools, send a prompt, watch read-only `list_dir` execute immediately while high-risk `exec_command` pauses at the approval gate, click **Approve & Enable Full Auto**, and watch `<anima_result>` auto-insert, auto-send, and produce the final answer.
+End-to-end live run on real `gemini.google.com` against the local Rust daemon (`127.0.0.1:3006`, 3× playback): open **Anima Bridge**, click **Insert Tools (14)**, ask for battery status (forged `get_battery_quick` auto-runs and auto-returns), then ask to create a local folder (`exec_command` hits a guessed-path permission error, auto-feeds `cwd` back to Gemini, self-corrects, creates the folder, and is verified live in macOS Terminal).
 
 <div align="center">
 
@@ -87,7 +87,7 @@ End-to-end run in Chrome against the live Rust daemon (`127.0.0.1:3006`): click 
   <tr>
     <td width="50%" valign="top">
       <strong>3. Activity Log &amp; Live Daemon Audit</strong><br />
-      <sub>Completed executions with real stdout, expanded JSONL daemon audit trail, and the model's grounded answer.</sub><br /><br />
+      <sub>Live tool executions with real stdout, automatic error-recovery loop, and the model's grounded final answer.</sub><br /><br />
       <img src="assets/screenshot-activity.png" alt="Anima Bridge Activity and Audit" />
     </td>
     <td width="50%" valign="top">

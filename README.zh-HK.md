@@ -59,7 +59,7 @@ Bridge 正規化並插入 <anima_result>  →  自動送出  →  模型繼續
 
 ## 實機演示與介面截圖
 
-以下為 Chrome 連接本機真實 `anima` Rust daemon（`127.0.0.1:3006`）的實機操作錄影（英文介面為基準）：點擊輸入框旁的 **MCP** 晶片裝備工具、送出請求、唯讀 `list_dir` 立即執行而高危 `exec_command` 暫停在待審批、點擊 **Approve & Enable Full Auto** 後即刻放行並自動插入、自動送出 `<anima_result>`、產出最終回答。
+以下為真實 `gemini.google.com` 連接本機 Rust daemon（`127.0.0.1:3006`）的實機操作錄影（英文介面，3 倍速播放）：展開 **Anima Bridge**、點擊 **Insert Tools (14)** 裝備工具、先呼叫鍛造工具 `get_battery_quick` 自動查詢電量，再讓模型建立本機資料夾（`exec_command` 首次路徑報錯後自動回傳錯誤與 `cwd`、模型自我修正重試成功，最後於 macOS 終端機 `ls` 即場驗證）。
 
 <div align="center">
 
@@ -87,7 +87,7 @@ Bridge 正規化並插入 <anima_result>  →  自動送出  →  模型繼續
   <tr>
     <td width="50%" valign="top">
       <strong>3. 活動記錄與 Daemon 審計（Activity）</strong><br />
-      <sub>顯示真實本地輸出、展開的 JSONL 審計日誌，以及模型基於實測結果給出的最終摘要。</sub><br /><br />
+      <sub>顯示真實本地執行輸出、錯誤自動回傳與自我修正閉環，以及模型基於實測結果給出的最終摘要。</sub><br /><br />
       <img src="assets/screenshot-activity.png" alt="Anima Bridge Activity and Audit" />
     </td>
     <td width="50%" valign="top">
