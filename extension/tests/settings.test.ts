@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { migrateBridgeSettings } from '../src/shared/settings.ts';
+import { migrateBridgeSettings, resolveEffectiveTheme } from '../src/shared/settings.ts';
 import { DEFAULT_BRIDGE_SETTINGS } from '../src/shared/types.ts';
 
 test('a fresh install lands on manual approval', () => {
@@ -96,4 +96,16 @@ test('the automation brake keeps 0 but rejects nonsense', () => {
 test('migration stays idempotent with the new fields', () => {
   const once = migrateBridgeSettings({ language: 'zh-CN', maxAutoRounds: 8 });
   assert.deepEqual(migrateBridgeSettings(once), once);
+});
+
+test('theme defaults to light, rejects invalid values, and resolves auto against system preference', () => {
+  assert.equal(migrateBridgeSettings(undefined).theme, 'light');
+  assert.equal(migrateBridgeSettings({ theme: 'neon' }).theme, 'light');
+  assert.equal(migrateBridgeSettings({ theme: 'dark' }).theme, 'dark');
+  assert.equal(migrateBridgeSettings({ theme: 'auto' }).theme, 'auto');
+
+  assert.equal(resolveEffectiveTheme('light', true), 'light');
+  assert.equal(resolveEffectiveTheme('dark', false), 'dark');
+  assert.equal(resolveEffectiveTheme('auto', false), 'light');
+  assert.equal(resolveEffectiveTheme('auto', true), 'dark');
 });

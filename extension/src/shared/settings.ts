@@ -4,9 +4,23 @@ import {
   DEFAULT_BRIDGE_SETTINGS,
   type ApprovalMode,
   type BridgeSettings,
+  type ThemePreference,
 } from './types.ts';
 
 const APPROVAL_MODES: ApprovalMode[] = ['manual', 'countdown', 'instant'];
+const THEME_PREFERENCES: ThemePreference[] = ['light', 'dark', 'auto'];
+
+function isThemePreference(value: unknown): value is ThemePreference {
+  return typeof value === 'string' && (THEME_PREFERENCES as string[]).includes(value);
+}
+
+export function resolveEffectiveTheme(
+  pref: ThemePreference,
+  systemPrefersDark = false,
+): 'light' | 'dark' {
+  if (pref === 'light' || pref === 'dark') return pref;
+  return systemPrefersDark ? 'dark' : 'light';
+}
 
 function isApprovalMode(value: unknown): value is ApprovalMode {
   return typeof value === 'string' && (APPROVAL_MODES as string[]).includes(value);
@@ -50,6 +64,9 @@ export function migrateBridgeSettings(raw: unknown): BridgeSettings {
     language: isLanguagePreference(merged.language)
       ? merged.language
       : DEFAULT_BRIDGE_SETTINGS.language,
+    theme: isThemePreference(merged.theme)
+      ? merged.theme
+      : DEFAULT_BRIDGE_SETTINGS.theme,
     maxAutoRounds: clampMaxAutoRounds(merged.maxAutoRounds),
   };
 }

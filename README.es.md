@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-80%20passing-0f172a?style=flat-square&color=10b981" alt="80 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-85%20passing-0f172a?style=flat-square&color=10b981" alt="85 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -19,6 +19,7 @@
 </p>
 
 <p>
+  <a href="#demo-en-vivo-y-capturas">Demo y capturas</a> &nbsp;&bull;&nbsp;
   <a href="#inicio-rápido">Inicio rápido</a> &nbsp;&bull;&nbsp;
   <a href="#modos-de-aprobación">Aprobación</a> &nbsp;&bull;&nbsp;
   <a href="#herramientas-integradas">Herramientas</a> &nbsp;&bull;&nbsp;
@@ -46,13 +47,61 @@ Son dos piezas, ambas con licencia MIT:
 **Cómo fluye realmente un turno:**
 
 ```
-Escribes un prompt  →  Bridge inserta el catálogo de herramientas en el chat
-El modelo responde con <anima_call name="read_file">{"path":"src/main.rs"}</anima_call>
-Bridge lo detecta  →  puerta de aprobación  →  el daemon ejecuta dentro del sandbox
-Bridge inserta <anima_result> en el chat  →  el modelo continúa
+Escribes un prompt  →  Bridge inserta el catálogo cercado en ```xml
+El modelo responde con ```xml <anima_call name="read_file">{"path":"src/main.rs"}</anima_call> ```
+Bridge detecta y estabiliza  →  puerta de aprobación / Full Auto  →  daemon ejecuta en PathSandbox
+Bridge normaliza e inserta <anima_result>  →  autoenvía  →  el modelo continúa
 ```
 
 Funciona en **14 sitios de chat**: Gemini y Google AI Studio como ciudadanos de primera clase, además de ChatGPT, Claude, DeepSeek, Grok, Kimi, Qwen, Perplexity, Mistral, OpenRouter, T3 Chat, GitHub Copilot y Z.ai.
+
+---
+
+## Demo en vivo y capturas
+
+Ejecución real de extremo a extremo en Chrome contra el daemon Rust (`127.0.0.1:3006`, con interfaz en inglés): pulsa el chip **MCP** en línea para equipar herramientas, envía un prompt, observa cómo `list_dir` de solo lectura corre al instante mientras `exec_command` de alto riesgo se detiene en aprobación, pulsa **Approve & Enable Full Auto** y comprueba la autoinserción, el autoenvío y la respuesta final.
+
+<div align="center">
+
+<img src="assets/demo.gif" alt="Anima Bridge End-to-End Demo" width="820" />
+
+<p><a href="assets/demo.mp4">Ver vídeo MP4 en alta definición (assets/demo.mp4)</a></p>
+
+</div>
+
+### Galería de pantallas
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>1. Catálogo de herramientas y chip en línea</strong><br />
+      <sub>Panel Shadow-DOM claro por defecto, logotipo transparente de Anima, punto de estado en vivo, herramientas forjadas + integradas y chip <code>MCP 14/14</code>.</sub><br /><br />
+      <img src="assets/screenshot-tools.png" alt="Anima Bridge Tools Tab" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>2. Puerta de aprobación por riesgo</strong><br />
+      <sub><code>list_dir</code> (solo lectura) corrió al instante (5 ms) mientras <code>exec_command</code> (alto riesgo) espera <strong>Approve &amp; Run</strong>, <strong>Approve &amp; Enable Full Auto</strong> o <strong>Deny</strong>.</sub><br /><br />
+      <img src="assets/screenshot-approval.png" alt="Anima Bridge Approval Gate" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>3. Registro de actividad y auditoría</strong><br />
+      <sub>Ejecuciones completadas con salida real, registro JSONL del daemon desplegado y resumen final del modelo.</sub><br /><br />
+      <img src="assets/screenshot-activity.png" alt="Anima Bridge Activity and Audit" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>4. Ajustes, tema y modo Full Auto</strong><br />
+      <sub>Guardado instantáneo sincronizado entre pestañas: 4 idiomas, tema Claro / Oscuro / Sistema, tarjeta Full Auto en un clic y freno de rondas.</sub><br /><br />
+      <img src="assets/screenshot-settings.png" alt="Anima Bridge Settings Tab" />
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <strong>5. Popup de la barra</strong> — Icono transparente, estado de conexión, recuento de herramientas y versiones de Bridge / Daemon:<br /><br />
+  <img src="assets/screenshot-popup.png" alt="Anima Bridge Toolbar Popup" width="310" />
+</p>
 
 ---
 
@@ -113,15 +162,17 @@ Pulsa **Insert Tools**. El catálogo se escribe en el compositor — envíalo y 
 
 > *Lee `src/main.rs` y dime qué imprime el comando `Doctor`.*
 
-El modelo emite una llamada, Anima la ejecuta dentro del sandbox y el resultado vuelve solo:
+El modelo emite una llamada XML cercada, Anima la ejecuta dentro del sandbox y el resultado vuelve solo:
 
+````xml
 ```xml
 <anima_call id="c1" name="read_file">
 {"path": "src/main.rs", "start_line": 180, "end_line": 230}
 </anima_call>
 ```
+````
 
-Por defecto, **cada llamada espera a que pulses Approve & Run** en la pestaña **Activity**. Cuando confíes en el montaje, pasa al [modo Countdown](#modos-de-aprobación) para que se ejecuten solas pero sigan siendo cancelables.
+Por defecto, **cada llamada espera a que pulses Approve & Run** en la pestaña **Activity**. Cuando confíes en el montaje, pasa al [modo Countdown](#modos-de-aprobación) o pulsa **Enable Full Auto** en **Settings** (o **Approve & Enable Full Auto** en la propia tarjeta pendiente).
 
 ---
 
@@ -159,28 +210,41 @@ Las de solo lectura ya están completamente acotadas por el sandbox de rutas, as
 > [!WARNING]
 > La puerta de aprobación vive en la extensión, no en el daemon. Detiene al *modelo*, no a un proceso de tu máquina. Cualquier cosa que alcance `127.0.0.1:3006` puede llamar a las herramientas directamente — define `server.auth_token` si eso te importa.
 
-### Funcionamiento desatendido
+### Funcionamiento desatendido (modo Full Auto)
 
-Para que una conversación avance sola hasta el final — el modelo emite una llamada, Anima la ejecuta, el resultado vuelve, el modelo continúa — **tres ajustes tienen que coincidir**:
+Todos los ajustes de comportamiento (modo de aprobación, guardia de alto riesgo, autoinserción, autoenvío, idioma, tema y freno) **se guardan al instante al cambiar** y se sincronizan entre pestañas y el popup mediante `ANIMA_SETTINGS_UPDATED`.
+
+Para que una conversación avance sola de principio a fin — el modelo emite una llamada, Anima la ejecuta, el resultado se inserta y se envía solo, el modelo continúa — usa **Enable Full Auto** en **Settings** (o pulsa **Approve & Enable Full Auto** en cualquier llamada en espera), lo que alinea las cuatro opciones y despacha al instante las llamadas en cola:
 
 | Ajuste | Ponlo en | Por qué |
 | --- | --- | --- |
 | **Approval mode** | `Instant` | **No Countdown.** La cuenta atrás se *detiene* a propósito con la pestaña en segundo plano, porque una ventana de cancelación que nadie ve no es tal. Instant no usa reloj y sigue corriendo en segundo plano. |
-| **Auto-send after result insertion** | activado | Si no, el resultado se escribe en el compositor y espera a que pulses enviar. |
-| **Require approval for exec / delete / forge** | desactivado | Gana sobre el modo: con él activo, esas cuatro herramientas siguen esperando incluso en Instant. |
+| **Auto-insert `<anima_result>`** | activado | Inserta las salidas (o adjuntos `.txt` si son muy grandes) en el compositor. |
+| **Auto-send after result insertion** | activado | Normaliza espacios NBSP y marcadores de ancho cero del editor, comprueba que estaba vacío antes de insertar y envía (con respaldo de Enter). |
+| **Require approval for exec / delete / forge** | desactivado | Gana sobre el modo: con él activo, esas cuatro herramientas siguen esperando incluso en Instant. Mientras siga marcado fuera de Manual, un aviso ámbar en Settings permite desactivarlo con un clic. |
 
-El envío automático solo se dispara si el compositor estaba **vacío** antes de insertar y contiene exactamente ese resultado después — tu borrador nunca se envía por accidente, y ningún otro texto puede enviarse en lugar del resultado.
+El envío automático solo se dispara si el compositor estaba **efectivamente vacío** antes de insertar (ignorando `\u200B` / `\u00A0`) y contiene exactamente ese resultado normalizado después — tu borrador nunca se envía por accidente y una cola serializada evita que lotes concurrentes se mezclen.
 
 > [!CAUTION]
-> Con los tres puestos, `exec_command` y `delete_file` se ejecutan sin confirmación y sin vuelta atrás. Ese es el intercambio: no existe una configuración donde las herramientas corran desatendidas *y* cada llamada peligrosa siga revisándose.
+> Con Full Auto activo, `exec_command` y `delete_file` se ejecutan sin confirmación y sin vuelta atrás. Ese es el intercambio: no existe una configuración donde las herramientas corran desatendidas *y* cada llamada peligrosa siga revisándose.
 
 **El freno.** Un modelo atascado reintentando una llamada fallida se ve igual que uno que avanza, y solo tú puedes distinguirlos. Por eso la automatización tiene un presupuesto: **Pausar tras N ejecuciones automáticas seguidas** (por defecto **25**). Agotarlo detiene la ejecución automática y devuelve la siguiente llamada a aprobación manual — no se pierde nada, el bucle simplemente deja de avanzar hasta que mires. Aprobar, denegar, pulsar **Reanudar automatización** o cambiar de conversación lo rellenan. Ponlo a `0` para quitar el freno y dejar que el bucle corra sin límite.
 
-### Idioma
+### Tema, idioma y versiones
 
-**Settings → Language** cambia la extensión entre English, 繁體中文, 简体中文 y Español. Por defecto sigue al navegador, asignando `zh-HK` y `zh-MO` a caracteres tradicionales junto con `zh-TW`.
+- **Settings → Tema** usa por defecto el tema **Claro (suave)** en el panel Shadow-DOM, la píldora flotante, el chip `⚡ MCP` y el popup, y permite cambiar en vivo a **Oscuro** o **Automático (sistema)** con un logotipo transparente nítido sobre cualquier barra de herramientas.
+- **Settings → Language** cambia la extensión entre English, 繁體中文, 简体中文 y Español. Por defecto sigue al navegador, asignando `zh-HK` y `zh-MO` a caracteres tradicionales junto con `zh-TW`.
+- **Settings → Versiones** lista las versiones de la **extensión** y del **daemon** e indica si coinciden; la cabecera de la barra lateral y el popup muestran el mismo par de un vistazo. Una discrepancia se señala explícitamente — lo habitual es un `pnpm build` que no se ha recogido con **↻ recargar** en `chrome://extensions/`, o un daemon al que le falta `anima restart`.
 
-**Settings → Versiones** lista las versiones de la **extensión** y del **daemon** e indica si coinciden; la cabecera de la barra lateral y el popup muestran el mismo par de un vistazo. Una discrepancia se señala explícitamente — lo habitual es un `pnpm build` que no se ha recogido con **↻ recargar** en `chrome://extensions/`, o un daemon al que le falta `anima restart`.
+### Protocolo resiliente de llamadas
+
+Los editores web de chat suelen alterar el Markdown de las respuestas (eliminan `\"`, convierten `__name__` en negrita `name`, introducen `&nbsp;` / caracteres de ancho cero o emiten JSON incompleto durante el streaming). Anima blinda toda la cadena:
+
+1. **Bloques cercados ```` ```xml ````**: `Insert Tools` pide envolver cada `<anima_call>` en un bloque ```` ```xml ```` para que el renderizador Markdown no corrompa comillas ni bloques de código.
+2. **Saneado estructural de JSON**: `callParser` admite comillas tipográficas en atributos y limpia `\u00A0` y caracteres invisibles *solo* fuera de literales de cadena JSON.
+3. **Autocorrección de errores de parseo**: si un JSON llega roto, Bridge registra el fallo y devuelve `<anima_result status="error">` al chat (bajo el freno de rondas) para que el modelo se corrija en el turno siguiente.
+4. **Lectura en el DOM vivo y estabilidad de 300 ms**: filtra paneles de razonamiento directamente sobre el DOM vivo (conservando saltos de línea de `innerText`) y espera 300 ms de texto estable antes de ejecutar.
+5. **Identificadores `uid` únicos**: cada llamada detectada recibe un `uid` único para evitar colisiones cuando el modelo reutiliza `id="c1"` en varios turnos.
 
 ---
 
@@ -406,15 +470,14 @@ Anima está pensado para autonomía en una estación de trabajo de desarrollo. L
 
 ## Arquitectura
 
-<details>
-<summary>Diagrama del sistema</summary>
+### Arquitectura del sistema
 
 ```mermaid
 flowchart LR
     subgraph Browser["1. Navegador — Anima Bridge (Shadow DOM, MV3)"]
         DOM["Registro desacoplado de sitios (14)\nPrincipales: Gemini · AI Studio (Chat + /apps)\nEstándar: ChatGPT · Claude · DeepSeek · Grok +8"]
-        UI["Panel Shadow DOM + Chip en línea\nHerramientas · Tarjetas · Cuenta atrás · Adjunto .txt"]
-        Clients["Clientes WS (mcp-v1) y SSE\nAutoactivar nuevas · Keepalive MV3 alarms"]
+        UI["UI Shadow DOM Claro/Oscuro + Chip en línea\nHerramientas · Full Auto · Cuenta atrás · Tarjetas · .txt"]
+        Clients["Clientes WS (mcp-v1) y SSE\nSincronización instantánea · Keepalive MV3 alarms"]
         DOM <--> UI <--> Clients
     end
 
@@ -459,7 +522,46 @@ flowchart LR
     API --> Guard
 ```
 
-</details>
+### Ciclo completo de un turno
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User as "Usuario / Compositor"
+    participant Bridge as "Anima Bridge (Content + SW)"
+    participant Chat as "Modelo Web AI"
+    participant Daemon as "anima Daemon (:3006)"
+
+    User->>Bridge: Pulsa "Insert Tools" (o chip ⚡ MCP)
+    Bridge->>User: Inserta instrucciones cercadas ```xml <anima_call>
+    User->>Chat: Envía el prompt
+    Chat-->>Bridge: Emite ```xml <anima_call>
+    Bridge->>Bridge: Lectura DOM viva (sin pensamiento) + estabilidad 300ms + saneado JSON
+    alt JSON inválido
+        Bridge->>User: Inserta y autoenvía <anima_result status="error"> de corrección
+    else Llamada válida
+        Bridge->>Bridge: Puerta (Manual / Countdown / Instant / Full Auto + Freno)
+        Bridge->>Daemon: JSON-RPC tools/call (WS mcp-v1 o SSE)
+        Daemon->>Daemon: PathSandbox / CommandGuard + ejecución + audit.jsonl
+        Daemon-->>Bridge: ToolResult
+        Bridge->>User: Entrega serializada (adjunto .txt si >= umbral) + autoenvío normalizado
+        User->>Chat: Envía <anima_result> automáticamente
+    end
+```
+
+### Mapa del repositorio y módulos
+
+| Ruta | Responsabilidad |
+| --- | --- |
+| `daemon/src/main.rs`, `service.rs`, `process.rs` | CLI (`init`, `start`, `status`, `stop`, `restart`, `doctor`, `tools`, `logs`, `service`), sondeo PID, servicio de inicio |
+| `daemon/src/mcp/` | Sidecar HTTP Axum, `WS /ws` (`mcp-v1`), `SSE /sse` + `POST /message`, despachador JSON-RPC 2.0, guardia Origin/Bearer |
+| `daemon/src/registry/` | Registro de 3 niveles (`RwLock`), vigilante de 150 ms, router de intención Okapi BM25 |
+| `daemon/src/tools/`, `sandbox.rs`, `grants.rs`, `audit.rs` | 13 herramientas integradas, `PathSandbox` + `CommandGuard`, concesiones en dos fases, auditoría JSONL |
+| `daemon/src/upstream/` | Multiplexor `stdio` para servidores MCP hijos con espacios de nombres y `list_changed` |
+| `extension/src/background/` & `extension/src/mcp/` | Service worker MV3, clientes WS/SSE, alarmas keepalive, difusiones `ANIMA_STATE_UPDATED` y `ANIMA_SETTINGS_UPDATED` |
+| `extension/src/content/adapters/` | 14 adaptadores desacoplados (`gemini.ts`, `aistudio.ts`, `base.ts` declarativo y `domUtils.ts` en vivo) |
+| `extension/src/content/ui/` & `extension/src/popup/` | Panel Shadow-DOM claro/oscuro, chip en línea, popup de barra e iconos transparentes |
+| `extension/src/shared/` | `promptBuilder.ts`, `callParser.ts`, `approvalPlan.ts`, `batchExecutor.ts`, `autoRounds.ts`, `settings.ts`, `i18n.ts` |
 
 <details>
 <summary>Contrato daemon ↔ extensión</summary>
@@ -468,7 +570,7 @@ flowchart LR
 | --- | --- | --- |
 | **`WS /ws` (`mcp-v1`) y `SSE /sse`** | JSON-RPC 2.0 bidireccional y push en vivo | `initialize` (`listChanged: true`), `tools/list`, `tools/call`, `ping`, más `notifications/tools/list_changed`, `notifications/anima/grant_requested`, `notifications/anima/grant_resolved` |
 | **Sidecar HTTP** | Snapshot, enrutado, concesiones, auditoría | `GET /api/tools`, `POST /api/route-tools`, `GET /api/grants`, `POST /api/grants/{id}/approve\|deny`, `GET /api/audit`, `GET /api/config` |
-| **Bus MV3** | Service worker ↔ content script | `ANIMA_GET_STATE`, `ANIMA_CALL_TOOL`, `ANIMA_APPROVE_GRANT`, `ANIMA_DENY_GRANT`, `ANIMA_GET_AUDIT`, `ANIMA_ROUTE_TOOLS`, más difusiones `ANIMA_STATE_UPDATED` |
+| **Bus MV3** | Service worker ↔ content script / popup | `ANIMA_GET_STATE`, `ANIMA_CALL_TOOL`, `ANIMA_APPROVE_GRANT`, `ANIMA_DENY_GRANT`, `ANIMA_GET_AUDIT`, `ANIMA_ROUTE_TOOLS`, `ANIMA_GET_SETTINGS`, `ANIMA_SAVE_SETTINGS`, más difusiones `ANIMA_STATE_UPDATED` y `ANIMA_SETTINGS_UPDATED` |
 
 </details>
 
@@ -526,16 +628,16 @@ CI corre sobre una matriz de 3 sistemas (**Ubuntu · macOS · Windows**): format
 cd daemon
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test                                   # 15 tests
+cargo test                                   # 22 tests
 cargo build --release
 
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
-pnpm test                                    # 38 tests
+pnpm test                                    # 63 tests
 pnpm build
 
-cd .. && node scripts/verify-e2e.mjs         # 8 comprobaciones en vivo
+cd .. && node scripts/verify-e2e.mjs         # 9 comprobaciones en vivo
 ```
 
 Clippy corre en los tres sistemas porque las ramas `cfg(windows)` y los targets de test no se compilan en ningún otro sitio. Si tienes los targets instalados puedes cubrirlo localmente sin CI:

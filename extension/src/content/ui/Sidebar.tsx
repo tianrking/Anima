@@ -38,6 +38,7 @@ import {
   type PendingGrant,
   type RuntimeBroadcast,
   type RuntimeRequest,
+  type ThemePreference,
 } from '../../shared/types.ts';
 import {
   canAutoRun,
@@ -53,7 +54,11 @@ import {
   LANGUAGE_OPTIONS,
   type LanguagePreference,
 } from '../../shared/i18n.ts';
-import { clampMaxAutoRounds, migrateBridgeSettings } from '../../shared/settings.ts';
+import {
+  clampMaxAutoRounds,
+  migrateBridgeSettings,
+  resolveEffectiveTheme,
+} from '../../shared/settings.ts';
 import { bridgeVersion, isVersionMismatch } from '../../shared/version.ts';
 import { getConversationKey } from '../adapters/index.ts';
 import type { SiteAdapter } from '../adapters/types.ts';
@@ -110,12 +115,41 @@ function callSignature(call: ParsedToolCall): string {
   return `${call.id}::${call.name}::${JSON.stringify(call.arguments)}`;
 }
 
+function AnimaMarkIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 128 128" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <defs>
+        <linearGradient id="anima-ui-l" x1="20" y1="108" x2="66" y2="16" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0284c7" />
+          <stop offset="55%" stopColor="#06b6d4" />
+          <stop offset="100%" stopColor="#38bdf8" />
+        </linearGradient>
+        <linearGradient id="anima-ui-r" x1="60" y1="18" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#4f46e5" />
+          <stop offset="55%" stopColor="#7c3aed" />
+          <stop offset="100%" stopColor="#a855f7" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M64 16 C70 16 74 20 77 27 L107 98 C109 103 105 109 99 109 L85 109 C80 109 77 106 75 101 L55 50 C52 42 54 16 64 16 Z"
+        fill="url(#anima-ui-r)"
+      />
+      <path
+        d="M64 16 C58 16 54 20 51 27 L21 98 C19 103 23 109 29 109 L43 109 C48 109 51 106 53 101 L73 46 C76 38 73 16 64 16 Z"
+        fill="url(#anima-ui-l)"
+      />
+      <circle cx="64" cy="73" r="6" fill="#ffffff" />
+    </svg>
+  );
+}
+
 interface SidebarProps {
   adapter: SiteAdapter;
   isActive: () => boolean;
+  onThemeChange?: (theme: 'light' | 'dark') => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChange }) => {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<ActiveTab>('tools');
   const [snapshot, setSnapshot] = useState<DaemonSnapshot>({
@@ -140,6 +174,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   const [countdown, setCountdown] = useState<CountdownView | null>(null);
   /** Render mirror of `autoRoundsRef`, so the banner and badge update. */
   const [autoRounds, setAutoRounds] = useState<AutoRoundState>(initialAutoRoundState);
+  const [prefersDark, setPrefersDark] = useState<boolean>(
+    () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches),
+  );
+
+  const effectiveTheme = useMemo(
+    () => resolveEffectiveTheme(settings.theme, prefersDark),
+    [settings.theme, prefersDark],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (evt: MediaQueryListEvent) => setPrefersDark(evt.matches);
+    setPrefersDark(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    onThemeChange?.(effectiveTheme);
+  }, [effectiveTheme, onThemeChange]);
 
   /**
    * Authoritative automation budget. Kept in a ref because the gate is consulted
@@ -863,11 +918,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
       enabledCount: enabledTools.size,
       totalCount: snapshot.counts.total,
       pendingAuthCount: snapshot.pendingGrants.length + pendingCalls.length,
+      theme: effectiveTheme,
       onInsertTools: () => insertInstructionsRef.current(),
       onOpenSidebar: () => setOpen(true),
     });
   }, [
     adapter,
+    effectiveTheme,
     enabledTools.size,
     pendingCalls.length,
     snapshot.counts.total,
@@ -1095,18 +1152,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
     return (
       <div
         key={grant.id}
-        className="anima-card"
-        style={{
-          borderColor: 'rgba(167, 139, 250, 0.65)',
-          background: 'linear-gradient(180deg, rgba(124, 58, 237, 0.14), rgba(15, 23, 42, 0.95))',
-        }}
+        className="anima-card anima-card-grant"
       >
-        <div className="anima-group-title" style={{ color: '#ddd6fe' }}>
+        <div className="anima-group-title anima-grant-title">
           <span>Capability Request</span>
           <span className="anima-badge forged">{a.kind}</span>
         </div>
-        <div style={{ fontWeight: 700, color: '#f8fafc', marginBottom: 4 }}>{headline}</div>
-        <div style={{ fontSize: 12, color: '#cbd5e1', marginBottom: 4 }}>{grant.reason}</div>
+        <div className="anima-strong" style={{ fontWeight: 700, marginBottom: 4 }}>{headline}</div>
+        <div className="anima-secondary" style={{ fontSize: 12, marginBottom: 4 }}>{grant.reason}</div>
         <pre className="anima-pre">{detail}</pre>
         <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
           <button
@@ -1148,7 +1201,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <span
-                    style={{ fontWeight: 600, color: '#f8fafc', cursor: 'pointer' }}
+                    className="anima-strong"
+                    style={{ fontWeight: 600, cursor: 'pointer' }}
                     onClick={() => setExpandedTool(isExpanded ? null : tool.name)}
                   >
                     {tool.name}
@@ -1161,7 +1215,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                         : 'builtin'}
                   </span>
                 </div>
-                <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
+                <div className="anima-muted" style={{ fontSize: 11, marginTop: 2 }}>
                   {tool.description}
                 </div>
                 {isExpanded && (
@@ -1260,6 +1314,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
     return (
       <>
         <button className="anima-fab" onClick={() => setOpen(true)}>
+          <AnimaMarkIcon size={16} />
           <span className={`anima-dot ${snapshot.status}`} />
           <span>{t('pill')}</span>
           <span style={{ opacity: 0.72, fontWeight: 500 }}>
@@ -1284,6 +1339,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
     <div className="anima-drawer">
       <div className="anima-header">
         <div className="anima-brand">
+          <AnimaMarkIcon size={18} />
           <span className={`anima-dot ${snapshot.status}`} />
           <span>{t('brand')}</span>
           <span className="anima-site-pill">
@@ -1306,7 +1362,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
           {snapshot.daemonVersion ? `v${snapshot.daemonVersion}` : t('versionUnknown')}
         </span>
         {versionMismatch && (
-          <span className="anima-badge" style={{ background: 'rgba(251,191,36,0.2)', color: '#fde68a' }}>
+          <span className="anima-badge warn">
             !
           </span>
         )}
@@ -1337,18 +1393,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         {renderCountdownBar(true)}
         {toast && <div className="anima-toast" role="status">{toast}</div>}
         {snapshot.error && (
-          <div className="anima-card" style={{ borderColor: 'rgba(244, 63, 94, 0.45)', color: '#fda4af' }}>
+          <div className="anima-card anima-card-error">
             {snapshot.error}
           </div>
         )}
 
         {/* The brake has engaged: say so wherever the user happens to be. */}
         {autoRounds.paused && brakeOn && (
-          <div className="anima-card" style={{ borderColor: 'rgba(251,191,36,0.5)' }}>
-            <div className="anima-group-title" style={{ color: '#fde68a' }}>
+          <div className="anima-card anima-card-warn">
+            <div className="anima-group-title anima-warn-text">
               <span>{t('autoRunsPausedTitle')}</span>
             </div>
-            <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 4 }}>
+            <div className="anima-secondary" style={{ fontSize: 12, marginTop: 4 }}>
               {t('autoRunsPausedBody', { limit: settings.maxAutoRounds })}
             </div>
             <button
@@ -1383,7 +1439,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                 {t('refresh')}
               </button>
             </div>
-            <div className="anima-toolbar" style={{ justifyContent: 'space-between', fontSize: 11, color: '#94a3b8' }}>
+            <div className="anima-toolbar anima-muted" style={{ justifyContent: 'space-between', fontSize: 11 }}>
               <span>
                 {t('enabledCount')}: {enabledTools.size}/{snapshot.counts.total} &bull; {t('forgedCount')}: {snapshot.counts.forged} &bull; {t('upstreamCount')}: {snapshot.counts.upstream}
               </span>
@@ -1430,17 +1486,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             )}
 
             {pendingCalls.length > 0 && (
-              <div className="anima-card" style={{ borderColor: 'rgba(251, 191, 36, 0.45)' }}>
-                <div className="anima-group-title" style={{ color: '#fde68a' }}>
+              <div className="anima-card anima-card-warn">
+                <div className="anima-group-title anima-warn-text">
                   <span>{t('awaitingApproval')}</span>
                   <span>{pendingCalls.length}</span>
                 </div>
                 {pendingCalls.map(queued => (
-                  <div key={queued.uid} style={{ padding: '6px 0', borderTop: '1px solid rgba(148,163,184,0.12)' }}>
+                  <div key={queued.uid} className="anima-row-divider">
                     <div style={{ fontWeight: 600 }}>
                       {queued.call.name}{' '}
                       {HIGH_RISK_TOOLS.has(queued.call.name) && (
-                        <span className="anima-badge" style={{ background: 'rgba(244,63,94,0.2)', color: '#fda4af' }}>
+                        <span className="anima-badge danger">
                           {t('highRisk')}
                         </span>
                       )}
@@ -1463,7 +1519,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             )}
 
             {records.length === 0 ? (
-              <div className="anima-card" style={{ color: '#94a3b8' }}>
+              <div className="anima-card anima-muted">
                 {t('noToolCalls')}
               </div>
             ) : (
@@ -1487,21 +1543,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
           <div className="anima-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {/* Versions first: it is the first thing to check when something
                 looks stale, and the fix differs per side. */}
-            <div
-              style={{
-                padding: 8,
-                borderRadius: 8,
-                background: 'rgba(15,23,42,0.6)',
-                border: `1px solid ${
-                  versionMismatch ? 'rgba(251,191,36,0.45)' : 'rgba(148,163,184,0.18)'
-                }`,
-              }}
-            >
+            <div className={`anima-subbox${versionMismatch ? ' mismatch' : ''}`}>
               <div className="anima-group-title" style={{ marginBottom: 6 }}>
                 <span>{t('versionsTitle')}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                <span style={{ color: '#94a3b8' }}>{t('versionBridge')}</span>
+                <span className="anima-muted">{t('versionBridge')}</span>
                 <strong>v{extVersion}</strong>
               </div>
               <div
@@ -1512,16 +1559,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                   marginTop: 3,
                 }}
               >
-                <span style={{ color: '#94a3b8' }}>{t('versionDaemon')}</span>
-                <strong style={{ color: snapshot.daemonVersion ? undefined : '#94a3b8' }}>
+                <span className="anima-muted">{t('versionDaemon')}</span>
+                <strong className={snapshot.daemonVersion ? undefined : 'anima-muted'}>
                   {snapshot.daemonVersion ? `v${snapshot.daemonVersion}` : t('versionUnknown')}
                 </strong>
               </div>
               <div
+                className={versionMismatch ? 'anima-warn-text' : 'anima-muted'}
                 style={{
                   marginTop: 6,
                   fontSize: 11,
-                  color: versionMismatch ? '#fde68a' : '#94a3b8',
                 }}
               >
                 {versionMismatch
@@ -1534,7 +1581,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                     : t('versionsDisconnected')}
               </div>
               {versionMismatch && (
-                <div style={{ marginTop: 4, fontSize: 11, color: '#94a3b8' }}>
+                <div className="anima-muted" style={{ marginTop: 4, fontSize: 11 }}>
                   {t('versionsReloadHint')}
                 </div>
               )}
@@ -1600,20 +1647,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               </select>
             </label>
 
-            <div
-              style={{
-                padding: 8,
-                borderRadius: 8,
-                background: isFullAuto ? 'rgba(6, 182, 212, 0.12)' : 'rgba(124, 58, 237, 0.1)',
-                border: `1px solid ${
-                  isFullAuto ? 'rgba(34, 211, 238, 0.45)' : 'rgba(167, 139, 250, 0.35)'
-                }`,
-              }}
-            >
-              <div className="anima-group-title" style={{ marginBottom: 4, color: isFullAuto ? '#67e8f9' : '#ddd6fe' }}>
+            <label style={{ fontSize: 12 }}>
+              {t('theme')}
+              <select
+                className="anima-input"
+                style={{ marginTop: 4 }}
+                value={settings.theme}
+                onChange={e =>
+                  persistSettings({ theme: e.target.value as ThemePreference })
+                }
+              >
+                <option value="light">{t('themeLight')}</option>
+                <option value="dark">{t('themeDark')}</option>
+                <option value="auto">{t('themeAuto')}</option>
+              </select>
+            </label>
+
+            <div className={`anima-card-auto${isFullAuto ? ' active' : ''}`}>
+              <div className="anima-group-title anima-auto-title" style={{ marginBottom: 4 }}>
                 <span>{t('fullAutoTitle')}</span>
               </div>
-              <div style={{ fontSize: 11, color: '#cbd5e1', marginBottom: 6 }}>
+              <div className="anima-secondary" style={{ fontSize: 11, marginBottom: 6 }}>
                 {isFullAuto ? t('fullAutoActive') : t('fullAutoDesc')}
               </div>
               {isFullAuto ? (
@@ -1659,16 +1713,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             </label>
 
             {settings.approvalMode !== 'manual' && settings.confirmHighRisk && (
-              <div
-                style={{
-                  padding: 8,
-                  borderRadius: 8,
-                  background: 'rgba(251, 191, 36, 0.1)',
-                  border: '1px solid rgba(251, 191, 36, 0.4)',
-                  fontSize: 11,
-                  color: '#fde68a',
-                }}
-              >
+              <div className="anima-hint-warn">
                 <div>{t('highRiskStillBlockedHint')}</div>
                 <button
                   className="anima-btn"
@@ -1759,7 +1804,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                   })
                 }
               />
-              <div style={{ marginTop: 3, fontSize: 11, color: '#94a3b8' }}>
+              <div className="anima-muted" style={{ marginTop: 3, fontSize: 11 }}>
                 {t('maxAutoRoundsHint')}
                 {brakeOn && (
                   <>

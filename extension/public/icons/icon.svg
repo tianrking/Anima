@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="anima-left" x1="20" y1="108" x2="66" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284c7" />
+      <stop offset="55%" stop-color="#06b6d4" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="anima-right" x1="60" y1="18" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4f46e5" />
+      <stop offset="55%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#a855f7" />
+    </linearGradient>
+    <linearGradient id="anima-bridge" x1="26" y1="90" x2="94" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06b6d4" />
+      <stop offset="50%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#8b5cf6" />
+    </linearGradient>
+    <radialGradient id="anima-spark" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="1" />
+      <stop offset="45%" stop-color="#38bdf8" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Right violet ribbon leg -->
+  <path
+    d="M64 16 C70 16 74 20 77 27 L107 98 C109 103 105 109 99 109 L85 109 C80 109 77 106 75 101 L55 50 C52 42 54 16 64 16 Z"
+    fill="url(#anima-right)"
+  />
+
+  <!-- Left cyan ribbon leg -->
+  <path
+    d="M64 16 C58 16 54 20 51 27 L21 98 C19 103 23 109 29 109 L43 109 C48 109 51 106 53 101 L73 46 C76 38 73 16 64 16 Z"
+    fill="url(#anima-left)"
+  />
+
+  <!-- Connecting bridge arc across the center -->
+  <path
+    d="M32 95 C44 82 54 75 64 73 C75 71 84 74 91 84"
+    stroke="url(#anima-bridge)"
+    stroke-width="7.5"
+    stroke-linecap="round"
+    fill="none"
+  />
+
+  <!-- Circuit node ring on the right leg -->
+  <circle cx="92" cy="86" r="5" fill="#ffffff" fill-opacity="0.92" />
+  <circle cx="92" cy="86" r="2.4" fill="#7c3aed" />
+
+  <!-- Center bridge spark -->
+  <circle cx="64" cy="73" r="14" fill="url(#anima-spark)" />
+  <circle cx="64" cy="73" r="4.5" fill="#ffffff" />
+</svg>

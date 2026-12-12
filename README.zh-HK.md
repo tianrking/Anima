@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-80%20passing-0f172a?style=flat-square&color=10b981" alt="80 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-85%20passing-0f172a?style=flat-square&color=10b981" alt="85 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -19,6 +19,7 @@
 </p>
 
 <p>
+  <a href="#實機演示與介面截圖">演示與截圖</a> &nbsp;&bull;&nbsp;
   <a href="#快速開始">快速開始</a> &nbsp;&bull;&nbsp;
   <a href="#審批模式">審批模式</a> &nbsp;&bull;&nbsp;
   <a href="#內建工具">工具</a> &nbsp;&bull;&nbsp;
@@ -46,13 +47,61 @@
 **一輪對話實際是這樣流動的：**
 
 ```
-你輸入提示詞  →  Bridge 把工具目錄插入對話
-模型回覆 <anima_call name="read_file">{"path":"src/main.rs"}</anima_call>
-Bridge 偵測到  →  審批閘門  →  daemon 在沙箱內執行
-Bridge 把 <anima_result> 插回對話  →  模型繼續
+你輸入提示詞  →  Bridge 把帶 ```xml 圍欄的工具目錄插入對話
+模型回覆 ```xml <anima_call name="read_file">{"path":"src/main.rs"}</anima_call> ```
+Bridge 偵測並防抖穩定  →  審批閘門 / 全自動模式  →  daemon 在 PathSandbox 內執行
+Bridge 正規化並插入 <anima_result>  →  自動送出  →  模型繼續
 ```
 
 支援 **14 個對話網站**——Gemini 與 Google AI Studio 為一等公民，另有 ChatGPT、Claude、DeepSeek、Grok、Kimi、Qwen、Perplexity、Mistral、OpenRouter、T3 Chat、GitHub Copilot 與 Z.ai。
+
+---
+
+## 實機演示與介面截圖
+
+以下為 Chrome 連接本機真實 `anima` Rust daemon（`127.0.0.1:3006`）的實機操作錄影（英文介面為基準）：點擊輸入框旁的 **MCP** 晶片裝備工具、送出請求、唯讀 `list_dir` 立即執行而高危 `exec_command` 暫停在待審批、點擊 **Approve & Enable Full Auto** 後即刻放行並自動插入、自動送出 `<anima_result>`、產出最終回答。
+
+<div align="center">
+
+<img src="assets/demo.gif" alt="Anima Bridge End-to-End Demo" width="820" />
+
+<p><a href="assets/demo.mp4">查看高畫質 MP4 實機影片（assets/demo.mp4）</a></p>
+
+</div>
+
+### 各頁面介面展示
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>1. 工具目錄與快捷晶片（Tools）</strong><br />
+      <sub>清淡淺色預設 Shadow-DOM 抽屜、透明底 Anima 標誌、即時連線狀態點、鍛造 + 內建工具與輸入框 <code>MCP 14/14</code> 晶片。</sub><br /><br />
+      <img src="assets/screenshot-tools.png" alt="Anima Bridge Tools Tab" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>2. 風險階梯審批閘門（Approval）</strong><br />
+      <sub>唯讀 <code>list_dir</code> 在 5 ms 內直接完成，高危 <code>exec_command</code> 停在待審批，提供 <strong>Approve &amp; Run</strong>、<strong>Approve &amp; Enable Full Auto</strong> 與 <strong>Deny</strong>。</sub><br /><br />
+      <img src="assets/screenshot-approval.png" alt="Anima Bridge Approval Gate" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>3. 活動記錄與 Daemon 審計（Activity）</strong><br />
+      <sub>顯示真實本地輸出、展開的 JSONL 審計日誌，以及模型基於實測結果給出的最終摘要。</sub><br /><br />
+      <img src="assets/screenshot-activity.png" alt="Anima Bridge Activity and Audit" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>4. 設定、外觀主題與全自動模式（Settings）</strong><br />
+      <sub>所有行為開關即時儲存並跨分頁同步：4 種介面語言、淺色 / 深色 / 跟隨系統主題、一鍵全自動卡片與迴圈煞車計數。</sub><br /><br />
+      <img src="assets/screenshot-settings.png" alt="Anima Bridge Settings Tab" />
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <strong>5. 工具列彈出視窗（Popup）</strong>—— 透明底圖示、即時連線狀態、工具統計與擴充功能 / Daemon 版本對齊：<br /><br />
+  <img src="assets/screenshot-popup.png" alt="Anima Bridge Toolbar Popup" width="310" />
+</p>
 
 ---
 
@@ -113,15 +162,17 @@ anima start           # 服務於 127.0.0.1:3006
 
 > *讀一下 `src/main.rs`，告訴我 `Doctor` 指令會印出什麼。*
 
-模型發出呼叫，Anima 在沙箱內執行，結果自動流回：
+模型發出帶圍欄的 XML 呼叫，Anima 在沙箱內執行，結果自動流回：
 
+````xml
 ```xml
 <anima_call id="c1" name="read_file">
 {"path": "src/main.rs", "start_line": 180, "end_line": 230}
 </anima_call>
 ```
+````
 
-預設情況下**每一次呼叫都會停下來等你在 Activity 分頁按 Approve & Run**。等你信任這套流程之後，再切到[倒數模式](#審批模式)讓它自動執行，但保留隨時取消的餘地。
+預設情況下**每一次呼叫都會停下來等你在 Activity 分頁按 Approve & Run**。等你信任這套流程之後，可切到[倒數模式](#審批模式)保留取消視窗，或在 **Settings** 點 **Enable Full Auto**（也可在待審批卡片直接點 **Approve & Enable Full Auto**）進入全自動循環。
 
 ---
 
@@ -159,28 +210,41 @@ anima start           # 服務於 127.0.0.1:3006
 > [!WARNING]
 > 審批閘門位於擴充功能，而非 daemon。它攔的是**模型**，不是你機器上的其他程式。任何能連到 `127.0.0.1:3006` 的東西都能直接呼叫工具——若你在意這點，請設定 `server.auth_token`。
 
-### 無人值守運行
+### 無人值守運行（全自動模式）
 
-要讓一段對話自己跑到底——模型發出呼叫、Anima 執行、結果送回、模型繼續——**三個設定必須同時到位**：
+所有行為類設定（審批模式、高危確認、自動插入、自動送出、語言、主題、迴圈煞車）**修改即刻儲存**，並透過 `ANIMA_SETTINGS_UPDATED` 同步給所有已開啟的分頁與工具列彈窗，無需每次滑到底部按儲存。
+
+要讓一段對話端到端自己跑到底——模型發出呼叫、Anima 執行、結果自動插入並送出、模型繼續——可以直接在 **Settings** 點擊 **Enable Full Auto**（或在待審批卡片點 **Approve & Enable Full Auto**），系統會一次對齊四項設定並立即放行當前排隊中的待審批呼叫：
 
 | 設定 | 設成 | 原因 |
 | --- | --- | --- |
 | **Approval mode** | `Instant` | **不是 Countdown。** 分頁切到背景時倒數會**停住**，因為看不見的倒數不算撤銷窗口。Instant 完全不碰時鐘，背景分頁照跑。 |
-| **Auto-send after result insertion** | 開 | 否則結果只會寫進輸入框，等你按送出。 |
-| **Require approval for exec / delete / forge** | 關 | 它凌駕於模式之上，開著時那四個工具在 Instant 下依然會停下等你。 |
+| **Auto-insert `<anima_result>`** | 開 | 把工具輸出（超長時自動轉為 `.txt` 附件）寫回輸入框。 |
+| **Auto-send after result insertion** | 開 | 先正規化編輯器內的 NBSP 與零寬字元，確認插入前輸入框為空後再自動送出（必要時附 Enter 備援）。 |
+| **Require approval for exec / delete / forge** | 關 | 它凌駕於模式之上，開著時那四個工具在 Instant 下依然會停下等你。在非 Manual 模式下勾選時，設定頁會顯示醒目提示與一鍵解除按鈕。 |
 
-自動送出只在插入前輸入框**為空**、且插入後內容正好等於該結果時才觸發——你的草稿永遠不會被誤送，也不可能有別的文字被當成結果送出去。
+自動送出只在插入前輸入框**實質為空**（忽略 `\u200B` / `\u00A0` 佔位符）、且插入後正規化內容正好等於該結果時才觸發——你的草稿永遠不會被誤送，並透過序列化佇列避免多批次交錯。
 
 > [!CAUTION]
-> 三者同時設好之後，`exec_command` 與 `delete_file` 將零確認執行且無法撤銷。這就是取捨：不存在「既能無人值守、又能逐一審查危險呼叫」的設定組合。
+> 開啟全自動模式後，`exec_command` 與 `delete_file` 將零確認執行且無法撤銷。這就是取捨：不存在「既能無人值守、又能逐一審查危險呼叫」的設定組合。
 
 **煞車機制。** 模型陷入重試迴圈時，看起來和正在推進完全一樣，只有你分得出來。所以自動化有一份預算：**連續自動執行幾輪後暫停**（預設 **25**）。用完後自動執行停止，下一個呼叫退回手動審批——不會遺失任何東西，迴圈只是停在原地等你來看。批准、拒絕、按下 **恢復自動化**、或切換到另一個對話，都會把預算加滿。設為 `0` 即取消煞車，讓迴圈無限制執行。
 
-### 語言
+### 外觀主題、語言與版本
 
-**Settings → Language** 可在 English、繁體中文、简体中文、Español 之間切換。預設跟隨瀏覽器語言，並把 `zh-HK`、`zh-MO` 與 `zh-TW` 一併對應到繁體。
+- **Settings → 外觀主題**：預設為清淡通透的 **淺色（Light）** 介面，覆蓋 Shadow-DOM 抽屜、懸浮膠囊、輸入框 `⚡ MCP` 晶片與工具列彈窗，隨時可切換為 **深色** 或 **跟隨系統**；透明底 Anima 圖示在淺色與深色工具列上皆清晰可辨。
+- **Settings → Language**：可在 English、繁體中文、简体中文、Español 之間切換。預設跟隨瀏覽器語言，並把 `zh-HK`、`zh-MO` 與 `zh-TW` 一併對應到繁體。
+- **Settings → 版本**：列出 **擴充功能** 與 **Daemon** 的版本並標示是否一致；側邊欄標題與工具列彈出視窗也會並排顯示同一組數字。版本不一致時會明確提示重新載入擴充功能或執行 `anima restart`。
 
-**Settings → 版本** 會列出 **擴充功能** 與 **Daemon** 的版本，並直接告訴你兩者是否一致；側邊欄標題與工具列彈出視窗也會並排顯示同一組數字。版本不一致時會明確標示——最常見的原因是 `pnpm build` 之後忘了到 `chrome://extensions/` 按 **↻ 重新載入**，或是 daemon 還沒執行 `anima restart`。
+### 高可靠工具呼叫協定細節
+
+網頁 AI 聊天介面常會改寫回覆中的 Markdown（吞掉 `\"` 跳脫、把 `__name__` 變成粗體 `name`、插入 `&nbsp;` 或零寬字元，或在串流中途只吐出半截 JSON）。Anima 在整條鏈路上做了加固：
+
+1. **```` ```xml ```` 圍欄提示詞**：插入工具說明時要求模型用 ```` ```xml ```` 程式碼區塊包住 `<anima_call>`，保護 JSON 引號與程式碼內容不被網頁 Markdown 破壞。
+2. **結構空白精準清理**：`callParser` 屬性支援彎引號，並僅在 JSON 字串字面量**外部**清理 `\u00A0` 與零寬字元，字串內部內容完整保留。
+3. **解析失敗自動回傳糾錯**：遇到無效 JSON 時記錄錯誤並回填 `<anima_result status="error">` 格式修正提示（受煞車上限控制），讓模型下一輪自動修正。
+4. **Live DOM 讀取與 300ms 穩定防抖**：直接在 live DOM 上剔除思考區塊（保留推理模型的排版換行，不再因 `cloneNode` 丟失換行），並等待回覆文字穩定 300ms 後再觸發執行。
+5. **全域唯一 `uid`**：每次偵測到的呼叫皆配發遞增 `uid`，即使模型多輪重複使用 `id="c1"` 也不會在佇列或歷史紀錄發生衝突。
 
 ---
 
@@ -406,15 +470,14 @@ Anima 是為開發者工作站上的自主運作而設計的。它實際提供�
 
 ## 架構
 
-<details>
-<summary>系統圖</summary>
+### 系統總覽圖
 
 ```mermaid
 flowchart LR
     subgraph Browser["1. 瀏覽器 — Anima Bridge (Shadow DOM, MV3)"]
         DOM["解耦站點註冊表 (14 站)\n主力: Gemini · AI Studio (Chat + /apps)\n標準: ChatGPT · Claude · DeepSeek · Grok +8"]
-        UI["Shadow DOM 抽屜 + Inline Chip\n工具 · 授權卡 · 倒數橫幅 · 自動 .txt 附件"]
-        Clients["WS (mcp-v1) 與 SSE 用戶端\n自動啟用新工具 · MV3 Alarms 保活"]
+        UI["淺/深色 Shadow DOM UI + Inline Chip\n工具 · 全自動 · 倒數 · 授權卡 · .txt 附件"]
+        Clients["WS (mcp-v1) 與 SSE 用戶端\n設定即時同步 · MV3 Alarms 保活"]
         DOM <--> UI <--> Clients
     end
 
@@ -459,7 +522,46 @@ flowchart LR
     API --> Guard
 ```
 
-</details>
+### 端到端完整呼叫時序
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User as "使用者 / 輸入框"
+    participant Bridge as "Anima Bridge (Content + SW)"
+    participant Chat as "網頁 AI 模型"
+    participant Daemon as "anima Daemon (:3006)"
+
+    User->>Bridge: 點擊「Insert Tools」或 ⚡ MCP 晶片
+    Bridge->>User: 插入帶 ```xml 圍欄的 <anima_call> 說明
+    User->>Chat: 送出提問
+    Chat-->>Bridge: 串流輸出 ```xml <anima_call>
+    Bridge->>Bridge: Live DOM 掃描（剔除思考塊）+ 300ms 防抖 + JSON 空白清理
+    alt JSON 參數格式錯誤
+        Bridge->>User: 回填並自動送出 <anima_result status="error"> 糾錯提示
+    else 合法呼叫
+        Bridge->>Bridge: 審批閘門（Manual / Countdown / Instant / Full Auto + 煞車）
+        Bridge->>Daemon: JSON-RPC tools/call (WS mcp-v1 或 SSE)
+        Daemon->>Daemon: PathSandbox / CommandGuard 驗證 + 執行 + 寫入 audit.jsonl
+        Daemon-->>Bridge: ToolResult
+        Bridge->>User: 序列化回填（超長轉 .txt）+ NBSP 正規化自動送出
+        User->>Chat: 自動提交 <anima_result> 繼續下一輪
+    end
+```
+
+### 倉庫與模組結構
+
+| 路徑 | 職責 |
+| --- | --- |
+| `daemon/src/main.rs`, `service.rs`, `process.rs` | CLI（`init`、`start`、`status`、`stop`、`restart`、`doctor`、`tools`、`logs`、`service`）、PID 健康探測、系統開機服務範本 |
+| `daemon/src/mcp/` | Axum HTTP 旁路、`WS /ws`（`mcp-v1`）、`SSE /sse` + `POST /message`、JSON-RPC 2.0 派發、Origin 與 Bearer 守衛 |
+| `daemon/src/registry/` | 三層工具登錄表（`RwLock`）、150ms 鍛造監看器、Okapi BM25 意圖路由 |
+| `daemon/src/tools/`, `sandbox.rs`, `grants.rs`, `audit.rs` | 13 個內建工具、`PathSandbox` + `CommandGuard`、兩階段 `propose_capability` 授權、JSONL 審計日誌 |
+| `daemon/src/upstream/` | 子行程 `stdio` MCP 多工器與 `list_changed` 轉發 |
+| `extension/src/background/` & `extension/src/mcp/` | MV3 Service Worker、WS/SSE 用戶端、保活鬧鐘、`ANIMA_STATE_UPDATED` / `ANIMA_SETTINGS_UPDATED` 廣播 |
+| `extension/src/content/adapters/` | 14 站點解耦轉接器（`gemini.ts`、`aistudio.ts`、宣告式 `base.ts` 與 `domUtils.ts`） |
+| `extension/src/content/ui/` & `extension/src/popup/` | 淺/深色 Shadow-DOM 抽屜、快捷晶片、工具列彈窗與透明底向量/PNG 圖示 |
+| `extension/src/shared/` | `promptBuilder.ts`、`callParser.ts`、`approvalPlan.ts`、`batchExecutor.ts`、`autoRounds.ts`、`settings.ts`、`i18n.ts` |
 
 <details>
 <summary>Daemon ↔ 擴充功能契約</summary>
@@ -468,7 +570,7 @@ flowchart LR
 | --- | --- | --- |
 | **`WS /ws`（`mcp-v1`）與 `SSE /sse`** | 雙向 JSON-RPC 2.0 與即時推送 | `initialize`（`listChanged: true`）、`tools/list`、`tools/call`、`ping`，以及伺服器推送的 `notifications/tools/list_changed`、`notifications/anima/grant_requested`、`notifications/anima/grant_resolved` |
 | **HTTP 旁路** | 快照、路由、授權、審計 | `GET /api/tools`、`POST /api/route-tools`、`GET /api/grants`、`POST /api/grants/{id}/approve\|deny`、`GET /api/audit`、`GET /api/config` |
-| **MV3 執行期匯流排** | Service Worker ↔ Content Script | `ANIMA_GET_STATE`、`ANIMA_CALL_TOOL`、`ANIMA_APPROVE_GRANT`、`ANIMA_DENY_GRANT`、`ANIMA_GET_AUDIT`、`ANIMA_ROUTE_TOOLS`，以及 `ANIMA_STATE_UPDATED` 廣播 |
+| **MV3 執行期匯流排** | Service Worker ↔ Content Script / 彈窗 | `ANIMA_GET_STATE`、`ANIMA_CALL_TOOL`、`ANIMA_APPROVE_GRANT`、`ANIMA_DENY_GRANT`、`ANIMA_GET_AUDIT`、`ANIMA_ROUTE_TOOLS`、`ANIMA_GET_SETTINGS`、`ANIMA_SAVE_SETTINGS`，以及 `ANIMA_STATE_UPDATED`、`ANIMA_SETTINGS_UPDATED` 廣播 |
 
 </details>
 
@@ -526,16 +628,16 @@ CI 在三系統矩陣（**Ubuntu · macOS · Windows**）上執行：格式檢�
 cd daemon
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test                                   # 15 個測試
+cargo test                                   # 22 個測試
 cargo build --release
 
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
-pnpm test                                    # 38 個測試
+pnpm test                                    # 63 個測試
 pnpm build
 
-cd .. && node scripts/verify-e2e.mjs         # 8 項跨棧實地檢查
+cd .. && node scripts/verify-e2e.mjs         # 9 項跨棧實地檢查
 ```
 
 Clippy 之所以要在三個系統上跑，是因為 `cfg(windows)` 分支與測試專屬目標在別處根本不會被編譯。若你已安裝對應 target，不靠 CI 也能在本機覆蓋：

@@ -26,6 +26,7 @@ function mountAnimaBridge() {
 
   const host = document.createElement('div');
   host.id = HOST_ID;
+  host.setAttribute('data-theme', 'light');
   document.documentElement.appendChild(host);
 
   const shadow = host.attachShadow({ mode: 'open' });
@@ -54,7 +55,13 @@ function mountAnimaBridge() {
     return false;
   }
 
-  root.render(<Sidebar adapter={adapter} isActive={isActive} />);
+  root.render(
+    <Sidebar
+      adapter={adapter}
+      isActive={isActive}
+      onThemeChange={theme => host.setAttribute('data-theme', theme)}
+    />,
+  );
 }
 
 if (document.readyState === 'loading') {

@@ -4,6 +4,8 @@ export type ToolOrigin = 'builtin' | 'forged' | 'upstream';
 
 export type TransportType = 'websocket' | 'sse';
 
+export type ThemePreference = 'light' | 'dark' | 'auto';
+
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
 export interface AnimaTool {
@@ -58,6 +60,8 @@ export interface BridgeSettings {
   showInlineChip: boolean;
   /** UI language; `auto` follows the browser. */
   language: LanguagePreference;
+  /** UI color theme; defaults to `light`. */
+  theme: ThemePreference;
   /**
    * How many consecutive rounds may run without a human before automation
    * pauses itself. `0` removes the brake entirely.
@@ -83,6 +87,7 @@ export const DEFAULT_BRIDGE_SETTINGS: BridgeSettings = {
   largeResultThreshold: 12000,
   showInlineChip: true,
   language: 'auto',
+  theme: 'light',
   maxAutoRounds: 25,
 };
 

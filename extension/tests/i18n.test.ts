@@ -91,6 +91,10 @@ test('no locale renders an empty string for any key', () => {
     'toastFullAutoEnabled',
     'toastFullAutoDisabled',
     'toastParseErrorSent',
+    'theme',
+    'themeLight',
+    'themeDark',
+    'themeAuto',
   ];
   for (const locale of LOCALES as readonly Locale[]) {
     const t = createTranslator(locale);

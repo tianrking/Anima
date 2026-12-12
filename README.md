@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-80%20passing-0f172a?style=flat-square&color=10b981" alt="80 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-85%20passing-0f172a?style=flat-square&color=10b981" alt="85 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -19,6 +19,7 @@
 </p>
 
 <p>
+  <a href="#live-demo">Demo &amp; Screenshots</a> &nbsp;&bull;&nbsp;
   <a href="#quickstart">Quickstart</a> &nbsp;&bull;&nbsp;
   <a href="#approval-modes">Approval Modes</a> &nbsp;&bull;&nbsp;
   <a href="#built-in-tools">Tools</a> &nbsp;&bull;&nbsp;
@@ -46,13 +47,61 @@ It is two pieces, both MIT licensed:
 **How a turn actually flows:**
 
 ```
-You type a prompt  →  Bridge inserts the tool catalogue into the chat
-Model replies with <anima_call name="read_file">{"path":"src/main.rs"}</anima_call>
-Bridge sees it  →  approval gate  →  daemon executes inside the sandbox
-Bridge inserts <anima_result> back into the chat  →  model continues
+You type a prompt  →  Bridge inserts the fenced tool catalogue into the chat
+Model replies with ```xml <anima_call name="read_file">{"path":"src/main.rs"}</anima_call> ```
+Bridge detects & stabilizes  →  approval gate / Full Auto  →  daemon executes inside PathSandbox
+Bridge normalizes & inserts <anima_result>  →  auto-sends  →  model continues
 ```
 
 Works on **14 chat sites** — Gemini and Google AI Studio are first-class, plus ChatGPT, Claude, DeepSeek, Grok, Kimi, Qwen, Perplexity, Mistral, OpenRouter, T3 Chat, GitHub Copilot, and Z.ai.
+
+---
+
+## Live Demo
+
+End-to-end run in Chrome against the live Rust daemon (`127.0.0.1:3006`): click the inline **MCP** chip to equip tools, send a prompt, watch read-only `list_dir` execute immediately while high-risk `exec_command` pauses at the approval gate, click **Approve & Enable Full Auto**, and watch `<anima_result>` auto-insert, auto-send, and produce the final answer.
+
+<div align="center">
+
+<img src="assets/demo.gif" alt="Anima Bridge End-to-End Demo" width="820" />
+
+<p><a href="assets/demo.mp4">Watch full HD MP4 recording (assets/demo.mp4)</a></p>
+
+</div>
+
+### Interface Showcase
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>1. Tools Catalogue &amp; Inline Chip</strong><br />
+      <sub>Light default Shadow-DOM drawer, transparent Anima logo, live status dot, Forged + Built-in tools, and inline composer <code>MCP 14/14</code> chip.</sub><br /><br />
+      <img src="assets/screenshot-tools.png" alt="Anima Bridge Tools Tab" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>2. Risk-Ladder Approval Gate</strong><br />
+      <sub>Read-only <code>list_dir</code> ran immediately (5 ms) while high-risk <code>exec_command</code> pauses for <strong>Approve &amp; Run</strong>, <strong>Approve &amp; Enable Full Auto</strong>, or <strong>Deny</strong>.</sub><br /><br />
+      <img src="assets/screenshot-approval.png" alt="Anima Bridge Approval Gate" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>3. Activity Log &amp; Live Daemon Audit</strong><br />
+      <sub>Completed executions with real stdout, expanded JSONL daemon audit trail, and the model's grounded answer.</sub><br /><br />
+      <img src="assets/screenshot-activity.png" alt="Anima Bridge Activity and Audit" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>4. Settings, Theme &amp; Full Auto Mode</strong><br />
+      <sub>Instant-saving controls synced across tabs: 4 UI languages, Light / Dark / Auto theme, one-click Full Auto card, and loop brake counter.</sub><br /><br />
+      <img src="assets/screenshot-settings.png" alt="Anima Bridge Settings Tab" />
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <strong>5. Toolbar Popup</strong> — Transparent icon, live connection status, tool counts, and Bridge/Daemon version parity:<br /><br />
+  <img src="assets/screenshot-popup.png" alt="Anima Bridge Toolbar Popup" width="310" />
+</p>
 
 ---
 
@@ -113,15 +162,17 @@ Click **Insert Tools**. The tool catalogue is written into the composer — send
 
 > *Read `src/main.rs` and tell me what the `Doctor` command prints.*
 
-The model emits a call, Anima runs it inside the sandbox, and the result flows back automatically:
+The model emits a fenced XML call, Anima runs it inside the sandbox, and the result flows back automatically:
 
+````xml
 ```xml
 <anima_call id="c1" name="read_file">
 {"path": "src/main.rs", "start_line": 180, "end_line": 230}
 </anima_call>
 ```
+````
 
-By default **every call waits for you to click Approve & Run** in the **Activity** tab. Once you trust the setup, switch to [Countdown mode](#approval-modes) so calls run on their own but stay cancellable.
+By default **every call waits for you to click Approve & Run** in the **Activity** tab. Once you trust the setup, switch to [Countdown mode](#approval-modes) for a cancellable undo window, or click **Enable Full Auto** in **Settings** (or **Approve & Enable Full Auto** directly on any pending call card) for hands-free loops.
 
 ---
 
@@ -159,28 +210,41 @@ Read-only tools are already fully bounded by the path sandbox, so making you wai
 > [!WARNING]
 > The approval gate lives in the extension, not in the daemon. It stops the model, not a process on your machine. Anything that can reach `127.0.0.1:3006` can call tools directly — set `server.auth_token` if that matters to you.
 
-### Running unattended
+### Running unattended (Full Auto Mode)
 
-To let a conversation drive itself to a conclusion — model emits a call, Anima runs it, the result goes back, the model continues — three settings have to line up:
+All behavioral settings (approval mode, high-risk confirmation, auto-insert, auto-send, language, theme, loop brake) **save immediately on change** and synchronize across open tabs and the popup via `ANIMA_SETTINGS_UPDATED` — no scroll-to-bottom save click required.
+
+To let a conversation drive itself end-to-end — model emits a call, Anima runs it, the result inserts and sends automatically, the model continues — use the **Enable Full Auto** button in **Settings** (or click **Approve & Enable Full Auto** directly on any awaiting call), which aligns all four knobs and immediately flushes any queued pending calls:
 
 | Setting | Set it to | Why |
 | --- | --- | --- |
 | **Approval mode** | `Instant` | **Not Countdown.** A countdown deliberately *holds* while the tab is in the background, because an undo window nobody can see is not an undo window. Instant skips the clock entirely and keeps running in a background tab. |
-| **Auto-send after result insertion** | on | Otherwise the result is written into the composer and waits for you to press send. |
-| **Require approval for exec / delete / forge** | off | It outranks the mode, so with it on those four tools still stop and wait even in Instant. |
+| **Auto-insert `<anima_result>`** | on | Writes tool outputs (or `.txt` attachments when oversized) back into the composer. |
+| **Auto-send after result insertion** | on | Normalizes editor NBSPs/zero-width placeholders, checks that the composer was empty beforehand, and clicks Send cleanly (with Enter fallback if needed). |
+| **Require approval for exec / delete / forge** | off | It outranks the mode, so with it on those four tools still stop and wait even in Instant. While unchecked in `Manual` off-modes, an amber banner in Settings reminds you and offers a one-click toggle. |
 
-Auto-send only fires when the composer was **empty** before the result was inserted and holds exactly that result afterwards — a draft of yours is never sent by accident, and no other text can be submitted in a result's place.
+Auto-send only fires when the composer was **effectively empty** before the result was inserted (ignoring `\u200B` / `\u00A0` rich-text placeholders) and holds that exact normalized result afterwards — a draft of yours is never sent by accident, and serialized delivery prevents concurrent batches from interleaving.
 
 > [!CAUTION]
-> With all three set, `exec_command` and `delete_file` run with no confirmation and no undo. That is the trade: there is no configuration where tools run unattended *and* every dangerous call is still reviewed.
+> With Full Auto enabled, `exec_command` and `delete_file` run with no confirmation and no undo. That is the trade: there is no configuration where tools run unattended *and* every dangerous call is still reviewed.
 
 **The brake.** A model stuck retrying a failing call looks exactly like one making progress, and only you can tell them apart. So automation gets a budget: **Pause automation after N consecutive auto-runs** (default **25**). Spending it stops automatic execution and hands the next call back to manual approval — nothing is lost, the loop simply stops advancing until you look. Approving, denying, pressing **Resume automation**, or moving to another conversation refills the budget. Set it to `0` to remove the brake and let the loop run without limit.
 
-### Language
+### Theme, Language & Versions
 
-**Settings → Language** switches the extension between English, 繁體中文, 简体中文, and Español. The default follows your browser, mapping `zh-HK` and `zh-MO` to traditional characters alongside `zh-TW`.
+- **Settings → Theme** defaults to **Light (soft & airy)** across the Shadow-DOM drawer, floating pill, inline `⚡ MCP` chip, and toolbar popup, and can be switched anytime to **Dark** or **Auto (follow system)** with a transparent-background Anima icon that stays crisp on any browser toolbar.
+- **Settings → Language** switches the extension between English, 繁體中文, 简体中文, and Español. The default follows your browser, mapping `zh-HK` and `zh-MO` to traditional characters alongside `zh-TW`.
+- **Settings → Versions** lists the **Bridge** and **Daemon** versions with a line telling you whether they agree; the sidebar header and the toolbar popup show the same pair at a glance. A mismatch is called out explicitly — the usual cause being a `pnpm build` that has not been picked up with a **↻ reload** in `chrome://extensions/`, or a daemon that still needs `anima restart`.
 
-**Settings → Versions** lists the **Bridge** and **Daemon** versions with a line telling you whether they agree; the sidebar header and the toolbar popup show the same pair at a glance. A mismatch is called out explicitly — the usual cause being a `pnpm build` that has not been picked up with a **↻ reload** in `chrome://extensions/`, or a daemon that still needs `anima restart`.
+### Resilient Tool-Call Protocol
+
+Web AI chat UIs routinely rewrite raw Markdown in replies (stripping `\"` escapes, turning `__name__` into bold `name`, inserting `&nbsp;` / zero-width chars, or streaming partial JSON). Anima handles this across the full pipeline:
+
+1. **Fenced XML prompting**: `Insert Tools` asks the model to wrap every `<anima_call>` inside a fenced ```` ```xml ```` code block so Markdown renderers preserve JSON escaping and Python/code blocks intact.
+2. **Structural JSON sanitization**: `callParser` supports curly quotes on attributes and normalizes `\u00A0` / zero-width characters *only* outside JSON string literals, preserving exact string values.
+3. **Parse-error self-healing**: if a model emits malformed JSON, the Bridge records the error and feeds an actionable `<anima_result status="error">` correction block back into the chat (respecting the loop brake) so the model self-corrects on the next turn.
+4. **Live DOM reading & stability debounce**: thought/reasoning panels are stripped on the live DOM (preserving layout `innerText` newlines instead of detached-clone collapse), and automatic scans wait for 300 ms of stable text before dispatching.
+5. **Unique call UIDs**: every detected call gets an internal monotonic `uid` so models reusing `id="c1"` across turns never collide in the Activity queue or history.
 
 ---
 
@@ -406,15 +470,14 @@ Anima is built for autonomy on a developer workstation. What that actually buys 
 
 ## Architecture
 
-<details>
-<summary>System diagram</summary>
+### System Architecture
 
 ```mermaid
 flowchart LR
     subgraph Browser["1. Browser — Anima Bridge (Shadow DOM, MV3)"]
         DOM["Decoupled Site Registry (14 sites)\nPrimary: Gemini · AI Studio (Chat + /apps)\nStandard: ChatGPT · Claude · DeepSeek · Grok +8"]
-        UI["Shadow DOM Drawer + Inline Chip\nTools · Auth Cards · Countdown Banner · Auto .txt Attach"]
-        Clients["WS (mcp-v1) & SSE Clients\nAuto-Enable New Tools · MV3 Alarms Keepalive"]
+        UI["Light/Dark Shadow DOM UI + Inline Chip\nTools · Full Auto · Countdown · Auth Cards · .txt Attach"]
+        Clients["WS (mcp-v1) & SSE Clients\nInstant Settings Sync · MV3 Alarms Keepalive"]
         DOM <--> UI <--> Clients
     end
 
@@ -459,7 +522,46 @@ flowchart LR
     API --> Guard
 ```
 
-</details>
+### End-to-End Turn Loop
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User as "User / Composer"
+    participant Bridge as "Anima Bridge (Content + SW)"
+    participant Chat as "Web AI Model"
+    participant Daemon as "anima Daemon (:3006)"
+
+    User->>Bridge: Clicks "Insert Tools" (or ⚡ MCP chip)
+    Bridge->>User: Inserts fenced ```xml <anima_call> instructions
+    User->>Chat: Sends prompt
+    Chat-->>Bridge: Streams fenced ```xml <anima_call> reply
+    Bridge->>Bridge: Live DOM scan (excludes thoughts) + 300ms stability check + JSON sanitization
+    alt Invalid JSON arguments
+        Bridge->>User: Inserts & auto-sends <anima_result status="error"> hint
+    else Valid tool call
+        Bridge->>Bridge: Approval Gate (Manual / Countdown / Instant / Full Auto + Loop Brake)
+        Bridge->>Daemon: JSON-RPC tools/call (WS mcp-v1 or SSE)
+        Daemon->>Daemon: PathSandbox / CommandGuard + execute + audit.jsonl
+        Daemon-->>Bridge: ToolResult
+        Bridge->>User: Serialized delivery (.txt attach if >= threshold) + NBSP-normalized Auto-Send
+        User->>Chat: Submits <anima_result> automatically
+    end
+```
+
+### Repository & Module Map
+
+| Path | Responsibility |
+| --- | --- |
+| `daemon/src/main.rs`, `service.rs`, `process.rs` | CLI (`init`, `start`, `status`, `stop`, `restart`, `doctor`, `tools`, `logs`, `service`), PID health probing, OS autostart manifests |
+| `daemon/src/mcp/` | Axum HTTP sidecar, `WS /ws` (`mcp-v1`), `SSE /sse` + `POST /message`, JSON-RPC 2.0 dispatcher, Origin & Bearer guard |
+| `daemon/src/registry/` | 3-tier tool registry (`RwLock`), 150ms Forge file watcher, Okapi BM25 intent router |
+| `daemon/src/tools/`, `sandbox.rs`, `grants.rs`, `audit.rs` | 13 built-in tools, `PathSandbox` + `CommandGuard`, two-phase `propose_capability` grants, JSONL audit logger |
+| `daemon/src/upstream/` | Child `stdio` MCP multiplexer with tool namespacing and `list_changed` forwarding |
+| `extension/src/background/` & `extension/src/mcp/` | MV3 service worker, WS/SSE clients, keepalive alarms, `ANIMA_SETTINGS_UPDATED` / `ANIMA_STATE_UPDATED` broadcasts |
+| `extension/src/content/adapters/` | 14 decoupled chat adapters (`gemini.ts`, `aistudio.ts`, declarative `base.ts` + 12 sites, live `domUtils.ts`) |
+| `extension/src/content/ui/` & `extension/src/popup/` | Light/Dark Shadow-DOM Drawer, Inline Chip, Toolbar Popup, transparent vector/PNG icons |
+| `extension/src/shared/` | `promptBuilder.ts`, `callParser.ts`, `approvalPlan.ts`, `batchExecutor.ts`, `autoRounds.ts`, `settings.ts`, `i18n.ts` |
 
 <details>
 <summary>Daemon ↔ extension contract</summary>
@@ -468,7 +570,7 @@ flowchart LR
 | --- | --- | --- |
 | **`WS /ws` (`mcp-v1`) & `SSE /sse`** | Bidirectional JSON-RPC 2.0 and live push | `initialize` (`listChanged: true`), `tools/list`, `tools/call`, `ping`, plus server-pushed `notifications/tools/list_changed`, `notifications/anima/grant_requested`, `notifications/anima/grant_resolved` |
 | **HTTP sidecar** | Snapshot, routing, grants, audit | `GET /api/tools`, `POST /api/route-tools`, `GET /api/grants`, `POST /api/grants/{id}/approve\|deny`, `GET /api/audit`, `GET /api/config` |
-| **MV3 runtime bus** | Service worker ↔ content script | `ANIMA_GET_STATE`, `ANIMA_CALL_TOOL`, `ANIMA_APPROVE_GRANT`, `ANIMA_DENY_GRANT`, `ANIMA_GET_AUDIT`, `ANIMA_ROUTE_TOOLS`, plus `ANIMA_STATE_UPDATED` broadcasts |
+| **MV3 runtime bus** | Service worker ↔ content script / popup | `ANIMA_GET_STATE`, `ANIMA_CALL_TOOL`, `ANIMA_APPROVE_GRANT`, `ANIMA_DENY_GRANT`, `ANIMA_GET_AUDIT`, `ANIMA_ROUTE_TOOLS`, `ANIMA_GET_SETTINGS`, `ANIMA_SAVE_SETTINGS`, plus `ANIMA_STATE_UPDATED` & `ANIMA_SETTINGS_UPDATED` broadcasts |
 
 </details>
 
@@ -532,7 +634,7 @@ cargo build --release
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
-pnpm test                                    # 58 tests
+pnpm test                                    # 63 tests
 pnpm build
 
 cd .. && node scripts/verify-e2e.mjs         # 9 live cross-stack checks
