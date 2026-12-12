@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-60%20passing-0f172a?style=flat-square&color=10b981" alt="60 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-78%20passing-0f172a?style=flat-square&color=10b981" alt="78 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -73,7 +73,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # or ~/.bashrc
 exec $SHELL
 ```
 
-Set `ANIMA_INSTALL_DIR=/usr/local/bin` before the command to install somewhere already on `PATH`, or `ANIMA_VERSION=v0.2.3` to pin a specific release.
+Set `ANIMA_INSTALL_DIR=/usr/local/bin` before the command to install somewhere already on `PATH`, or `ANIMA_VERSION=v0.2.4` to pin a specific release.
 
 **Windows** (`x86_64` / `ARM64`, installs to `%LOCALAPPDATA%\Anima\bin` and updates your `PATH`):
 
@@ -158,6 +158,29 @@ Read-only tools are already fully bounded by the path sandbox, so making you wai
 
 > [!WARNING]
 > The approval gate lives in the extension, not in the daemon. It stops the model, not a process on your machine. Anything that can reach `127.0.0.1:3006` can call tools directly — set `server.auth_token` if that matters to you.
+
+### Running unattended
+
+To let a conversation drive itself to a conclusion — model emits a call, Anima runs it, the result goes back, the model continues — three settings have to line up:
+
+| Setting | Set it to | Why |
+| --- | --- | --- |
+| **Approval mode** | `Instant` | **Not Countdown.** A countdown deliberately *holds* while the tab is in the background, because an undo window nobody can see is not an undo window. Instant skips the clock entirely and keeps running in a background tab. |
+| **Auto-send after result insertion** | on | Otherwise the result is written into the composer and waits for you to press send. |
+| **Require approval for exec / delete / forge** | off | It outranks the mode, so with it on those four tools still stop and wait even in Instant. |
+
+Auto-send only fires when the composer was **empty** before the result was inserted and holds exactly that result afterwards — a draft of yours is never sent by accident, and no other text can be submitted in a result's place.
+
+> [!CAUTION]
+> With all three set, `exec_command` and `delete_file` run with no confirmation and no undo. That is the trade: there is no configuration where tools run unattended *and* every dangerous call is still reviewed.
+
+**The brake.** A model stuck retrying a failing call looks exactly like one making progress, and only you can tell them apart. So automation gets a budget: **Pause automation after N consecutive auto-runs** (default **25**). Spending it stops automatic execution and hands the next call back to manual approval — nothing is lost, the loop simply stops advancing until you look. Approving, denying, pressing **Resume automation**, or moving to another conversation refills the budget. Set it to `0` to remove the brake and let the loop run without limit.
+
+### Language
+
+**Settings → Language** switches the extension between English, 繁體中文, 简体中文, and Español. The default follows your browser, mapping `zh-HK` and `zh-MO` to traditional characters alongside `zh-TW`.
+
+The sidebar header and the toolbar popup both show the **Bridge** and **Daemon** versions side by side, and flag it when the two are different releases — the usual cause being a `pnpm build` that has not been picked up with a **↻ reload** in `chrome://extensions/`.
 
 ---
 

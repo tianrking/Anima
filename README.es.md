@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-60%20passing-0f172a?style=flat-square&color=10b981" alt="60 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-78%20passing-0f172a?style=flat-square&color=10b981" alt="78 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -73,7 +73,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # o ~/.bashrc
 exec $SHELL
 ```
 
-Antepón `ANIMA_INSTALL_DIR=/usr/local/bin` para instalar en una ruta que ya esté en el `PATH`, o `ANIMA_VERSION=v0.2.3` para fijar una versión concreta.
+Antepón `ANIMA_INSTALL_DIR=/usr/local/bin` para instalar en una ruta que ya esté en el `PATH`, o `ANIMA_VERSION=v0.2.4` para fijar una versión concreta.
 
 **Windows** (`x86_64` / `ARM64`, instala en `%LOCALAPPDATA%\Anima\bin` y actualiza tu `PATH`):
 
@@ -158,6 +158,29 @@ Las de solo lectura ya están completamente acotadas por el sandbox de rutas, as
 
 > [!WARNING]
 > La puerta de aprobación vive en la extensión, no en el daemon. Detiene al *modelo*, no a un proceso de tu máquina. Cualquier cosa que alcance `127.0.0.1:3006` puede llamar a las herramientas directamente — define `server.auth_token` si eso te importa.
+
+### Funcionamiento desatendido
+
+Para que una conversación avance sola hasta el final — el modelo emite una llamada, Anima la ejecuta, el resultado vuelve, el modelo continúa — **tres ajustes tienen que coincidir**:
+
+| Ajuste | Ponlo en | Por qué |
+| --- | --- | --- |
+| **Approval mode** | `Instant` | **No Countdown.** La cuenta atrás se *detiene* a propósito con la pestaña en segundo plano, porque una ventana de cancelación que nadie ve no es tal. Instant no usa reloj y sigue corriendo en segundo plano. |
+| **Auto-send after result insertion** | activado | Si no, el resultado se escribe en el compositor y espera a que pulses enviar. |
+| **Require approval for exec / delete / forge** | desactivado | Gana sobre el modo: con él activo, esas cuatro herramientas siguen esperando incluso en Instant. |
+
+El envío automático solo se dispara si el compositor estaba **vacío** antes de insertar y contiene exactamente ese resultado después — tu borrador nunca se envía por accidente, y ningún otro texto puede enviarse en lugar del resultado.
+
+> [!CAUTION]
+> Con los tres puestos, `exec_command` y `delete_file` se ejecutan sin confirmación y sin vuelta atrás. Ese es el intercambio: no existe una configuración donde las herramientas corran desatendidas *y* cada llamada peligrosa siga revisándose.
+
+**El freno.** Un modelo atascado reintentando una llamada fallida se ve igual que uno que avanza, y solo tú puedes distinguirlos. Por eso la automatización tiene un presupuesto: **Pausar tras N ejecuciones automáticas seguidas** (por defecto **25**). Agotarlo detiene la ejecución automática y devuelve la siguiente llamada a aprobación manual — no se pierde nada, el bucle simplemente deja de avanzar hasta que mires. Aprobar, denegar, pulsar **Reanudar automatización** o cambiar de conversación lo rellenan. Ponlo a `0` para quitar el freno y dejar que el bucle corra sin límite.
+
+### Idioma
+
+**Settings → Language** cambia la extensión entre English, 繁體中文, 简体中文 y Español. Por defecto sigue al navegador, asignando `zh-HK` y `zh-MO` a caracteres tradicionales junto con `zh-TW`.
+
+Tanto la cabecera de la barra lateral como el popup muestran las versiones de la **extensión** y del **daemon**, y avisan cuando son versiones distintas — lo habitual es un `pnpm build` que no se ha recogido con **↻ recargar** en `chrome://extensions/`.
 
 ---
 

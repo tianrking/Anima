@@ -1,4 +1,5 @@
 import { clampCountdownMs } from './approvalPlan.ts';
+import { LOCALES, type LanguagePreference } from './i18n.ts';
 import {
   DEFAULT_BRIDGE_SETTINGS,
   type ApprovalMode,
@@ -46,5 +47,28 @@ export function migrateBridgeSettings(raw: unknown): BridgeSettings {
       typeof merged.readOnlyInstant === 'boolean'
         ? merged.readOnlyInstant
         : DEFAULT_BRIDGE_SETTINGS.readOnlyInstant,
+    language: isLanguagePreference(merged.language)
+      ? merged.language
+      : DEFAULT_BRIDGE_SETTINGS.language,
+    maxAutoRounds: clampMaxAutoRounds(merged.maxAutoRounds),
   };
+}
+
+function isLanguagePreference(value: unknown): value is LanguagePreference {
+  return (
+    typeof value === 'string' && (value === 'auto' || (LOCALES as readonly string[]).includes(value))
+  );
+}
+
+/**
+ * Normalizes the automation brake.
+ *
+ * `0` is meaningful — it disables the brake — so only a negative, fractional,
+ * or non-numeric value falls back to the default. The upper bound keeps a typo
+ * from turning the brake into no brake at all.
+ */
+export function clampMaxAutoRounds(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_BRIDGE_SETTINGS.maxAutoRounds;
+  return Math.min(Math.floor(n), 1000);
 }

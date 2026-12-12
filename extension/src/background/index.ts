@@ -253,7 +253,9 @@ async function connectDaemon(): Promise<void> {
     void refreshTools(true);
   };
   const onDisconnected = (reason: string) => {
-    snapshot = { ...snapshot, status: 'disconnected', error: reason };
+    // Drop the version with the connection so the UI cannot keep showing a
+    // daemon build that is no longer there.
+    snapshot = { ...snapshot, status: 'disconnected', error: reason, daemonVersion: undefined };
     void broadcastSnapshot();
     scheduleReconnect();
   };
@@ -282,6 +284,9 @@ async function connectDaemon(): Promise<void> {
       error: undefined,
       serverUrl: settings.serverUrl,
       transport: settings.transport,
+      // Taken from the handshake rather than a second /health round trip, and
+      // left undefined by a daemon too old to report serverInfo.
+      daemonVersion: nextClient.getServerInfo()?.version,
     };
     await refreshTools(false);
   } catch (err) {

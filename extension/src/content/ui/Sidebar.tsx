@@ -34,6 +34,22 @@ import {
   type RuntimeBroadcast,
   type RuntimeRequest,
 } from '../../shared/types.ts';
+import {
+  canAutoRun,
+  initialAutoRoundState,
+  isBrakeEnabled,
+  registerAutoRound,
+  resetAutoRounds,
+  type AutoRoundState,
+} from '../../shared/autoRounds.ts';
+import {
+  createTranslator,
+  effectiveLocale,
+  LANGUAGE_OPTIONS,
+  type LanguagePreference,
+} from '../../shared/i18n.ts';
+import { clampMaxAutoRounds } from '../../shared/settings.ts';
+import { bridgeVersion, isVersionMismatch } from '../../shared/version.ts';
 import { getConversationKey } from '../adapters/index.ts';
 import type { SiteAdapter } from '../adapters/types.ts';
 import { InlineChipController } from './InlineChip.ts';
@@ -111,7 +127,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [busyGrantId, setBusyGrantId] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<CountdownView | null>(null);
+  /** Render mirror of `autoRoundsRef`, so the banner and badge update. */
+  const [autoRounds, setAutoRounds] = useState<AutoRoundState>(initialAutoRoundState);
 
+  /**
+   * Authoritative automation budget. Kept in a ref because the gate is consulted
+   * inside the scan callback, which must not re-subscribe when the count moves.
+   */
+  const autoRoundsRef = useRef<AutoRoundState>(initialAutoRoundState());
   const countdownRef = useRef<CountdownRunState | null>(null);
   const processedSignaturesRef = useRef<SeenCalls>(new Map());
   const processedRepliesRef = useRef(new WeakMap<Element, SeenCalls>());
@@ -124,6 +147,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
   settingsRef.current = settings;
   const enabledRef = useRef(enabledTools);
   enabledRef.current = enabledTools;
+
+  const t = useMemo(
+    () => createTranslator(effectiveLocale(settings.language, navigator.language)),
+    [settings.language],
+  );
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  /** Hands the budget back after any sign that a human is watching. */
+  const clearAutoRoundPause = useCallback(() => {
+    autoRoundsRef.current = resetAutoRounds();
+    setAutoRounds(autoRoundsRef.current);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -262,13 +298,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
       const before = adapter.getInputText();
       if (!adapter.insertText(textToInsert)) {
-        showToast('Could not insert tool result. Open Activity to see it.');
+        showToast(tRef.current('toastInsertFailed'));
         return;
       }
       if (!settingsRef.current.autoSend) return;
 
       if (before.trim()) {
-        showToast('Result left in the composer. Review it before sending.');
+        showToast(tRef.current('toastResultLeft'));
         return;
       }
 
@@ -277,7 +313,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         shouldAutoSendAfterInsert(before, adapter.getInputText(), textToInsert);
       const sent = await adapter.clickSendAsync(2500, canSend);
       if (!sent && canDeliver()) {
-        showToast('Auto-send skipped. The result was inserted into the composer.');
+        showToast(tRef.current('toastAutoSendSkipped'));
       }
     },
     [adapter, isActive, showToast],
@@ -495,6 +531,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
           processedSignaturesRef.current.clear();
           processedRepliesRef.current = new WeakMap();
           clearCountdown();
+          // A new conversation is a fresh start for the automation budget too.
+          autoRoundsRef.current = resetAutoRounds();
+          setAutoRounds(autoRoundsRef.current);
           setPendingCalls([]);
           setRecords([]);
           seedExistingHistoryCalls();
@@ -536,10 +575,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         approvalPolicyFromSettings(settingsRef.current),
       );
 
-      if (plan.manual.length > 0) {
-        setPendingCalls(prev => [...prev, ...plan.manual]);
+      // The automation brake. Once the budget is spent, everything that would
+      // have run on its own falls back to manual approval instead — the loop
+      // stops advancing rather than stopping dead, so nothing is lost.
+      const limit = settingsRef.current.maxAutoRounds;
+      const braked = !canAutoRun(autoRoundsRef.current, limit);
+      const autoCalls = braked
+        ? [...(plan.countdown?.calls ?? []), ...plan.instant]
+        : [];
+      const manualCalls = [...plan.manual, ...autoCalls];
+
+      if (manualCalls.length > 0) {
+        setPendingCalls(prev => [...prev, ...manualCalls]);
         setRecords(prev => [
-          ...plan.manual.map(call => ({
+          ...manualCalls.map(call => ({
             id: call.id,
             name: call.name,
             arguments: call.arguments,
@@ -548,6 +597,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
           })),
           ...prev,
         ]);
+      }
+
+      if (braked) return;
+
+      // One assistant turn handled without a human is one round, whether it
+      // went through the countdown or ran instantly.
+      if (plan.countdown || plan.instant.length > 0) {
+        const { state, justPaused } = registerAutoRound(autoRoundsRef.current, limit);
+        autoRoundsRef.current = state;
+        setAutoRounds(state);
+        if (justPaused) {
+          showToast(tRef.current('toastAutomationPaused', { limit }));
+        }
       }
 
       if (plan.countdown) {
@@ -564,6 +626,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
       getAssistantBlocks,
       isActive,
       runBatchAndInsert,
+      showToast,
       seedExistingHistoryCalls,
       startCountdown,
     ],
@@ -689,7 +752,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         showToast(`Failed to deny: ${res?.error}`);
         return;
       }
-      showToast('Capability request denied');
+      showToast(tRef.current('toastCapabilityDenied'));
       const block = formatToolResultBlock(
         grant.id,
         'propose_capability',
@@ -755,12 +818,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
     void handleInsertInstructions();
   };
 
+  // Approving or denying is a human in the loop, which is exactly what the
+  // brake was waiting for: give the budget back.
   const handleApproveCall = (call: ParsedToolCall) => {
     setPendingCalls(prev => prev.filter(c => c.id !== call.id));
+    clearAutoRoundPause();
     void runBatchAndInsert([call]);
   };
 
   const handleDenyCall = (call: ParsedToolCall) => {
+    clearAutoRoundPause();
     rejectCalls([call], DENY_REASON);
   };
 
@@ -903,6 +970,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
   const totalPendingBadge = snapshot.pendingGrants.length + pendingCalls.length;
 
+  const extVersion = bridgeVersion();
+  const versionMismatch = isVersionMismatch(extVersion, snapshot.daemonVersion);
+  const versionTitle = versionMismatch
+    ? t('versionMismatch', { bridge: extVersion, daemon: snapshot.daemonVersion ?? '?' })
+    : `${t('versionBridge')} v${extVersion} · ${t('versionDaemon')} ${
+        snapshot.daemonVersion ? `v${snapshot.daemonVersion}` : t('versionUnknown')
+      }`;
+  const brakeOn = isBrakeEnabled(settings.maxAutoRounds);
+
   /**
    * The cancel affordance has to be reachable without opening the drawer,
    * otherwise the countdown is invisible most of the time and degrades into
@@ -956,12 +1032,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
       <>
         <button className="anima-fab" onClick={() => setOpen(true)}>
           <span className={`anima-dot ${snapshot.status}`} />
-          <span>Anima</span>
+          <span>{t('pill')}</span>
           <span style={{ opacity: 0.72, fontWeight: 500 }}>
             ({enabledTools.size}/{snapshot.counts.total})
           </span>
           {totalPendingBadge > 0 && (
-            <span className="anima-badge forged">{totalPendingBadge} Auth</span>
+            <span className="anima-badge forged">
+              {totalPendingBadge} {t('authBadge')}
+            </span>
           )}
         </button>
         {renderCountdownBar(false)}
@@ -978,15 +1056,31 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
       <div className="anima-header">
         <div className="anima-brand">
           <span className={`anima-dot ${snapshot.status}`} />
-          <span>Anima Bridge</span>
+          <span>{t('brand')}</span>
           <span className="anima-site-pill">
             {adapter.label}
             {adapter.subMode?.() ? ` · ${adapter.subMode()}` : ''}
           </span>
         </div>
         <button className="anima-btn" onClick={() => setOpen(false)}>
-          Hide
+          {t('hide')}
         </button>
+      </div>
+
+      <div className="anima-version-bar" title={versionTitle}>
+        <span>
+          {t('versionBridge')} v{extVersion}
+        </span>
+        <span>·</span>
+        <span>
+          {t('versionDaemon')}{' '}
+          {snapshot.daemonVersion ? `v${snapshot.daemonVersion}` : t('versionUnknown')}
+        </span>
+        {versionMismatch && (
+          <span className="anima-badge" style={{ background: 'rgba(251,191,36,0.2)', color: '#fde68a' }}>
+            !
+          </span>
+        )}
       </div>
 
       <div className="anima-tabs">
@@ -994,19 +1088,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
           className={`anima-tab ${tab === 'tools' ? 'active' : ''}`}
           onClick={() => setTab('tools')}
         >
-          Tools ({snapshot.counts.total})
+          {t('tabTools')} ({snapshot.counts.total})
         </button>
         <button
           className={`anima-tab ${tab === 'activity' ? 'active' : ''}`}
           onClick={() => setTab('activity')}
         >
-          Activity {totalPendingBadge > 0 ? `(${totalPendingBadge})` : ''}
+          {t('tabActivity')} {totalPendingBadge > 0 ? `(${totalPendingBadge})` : ''}
         </button>
         <button
           className={`anima-tab ${tab === 'settings' ? 'active' : ''}`}
           onClick={() => setTab('settings')}
         >
-          Settings
+          {t('tabSettings')}
         </button>
       </div>
 
@@ -1019,6 +1113,28 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
           </div>
         )}
 
+        {/* The brake has engaged: say so wherever the user happens to be. */}
+        {autoRounds.paused && brakeOn && (
+          <div className="anima-card" style={{ borderColor: 'rgba(251,191,36,0.5)' }}>
+            <div className="anima-group-title" style={{ color: '#fde68a' }}>
+              <span>{t('autoRunsPausedTitle')}</span>
+            </div>
+            <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 4 }}>
+              {t('autoRunsPausedBody', { limit: settings.maxAutoRounds })}
+            </div>
+            <button
+              className="anima-btn primary"
+              style={{ marginTop: 8 }}
+              onClick={() => {
+                clearAutoRoundPause();
+                showToast(t('toastAutomationResumed'));
+              }}
+            >
+              {t('resumeAutomation')}
+            </button>
+          </div>
+        )}
+
         {/* Always surface pending Capability Authorizations across tabs */}
         {snapshot.pendingGrants.map(renderGrantCard)}
 
@@ -1027,7 +1143,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             <div className="anima-toolbar">
               <input
                 className="anima-input"
-                placeholder="Search tools..."
+                placeholder={t('searchPlaceholder')}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
               />
@@ -1035,22 +1151,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                 className="anima-btn"
                 onClick={() => void sendRuntime({ type: 'ANIMA_REFRESH_TOOLS' })}
               >
-                Refresh
+                {t('refresh')}
               </button>
             </div>
             <div className="anima-toolbar" style={{ justifyContent: 'space-between', fontSize: 11, color: '#94a3b8' }}>
               <span>
-                Enabled: {enabledTools.size}/{snapshot.counts.total} &bull; Forged: {snapshot.counts.forged} &bull; Upstream: {snapshot.counts.upstream}
+                {t('enabledCount')}: {enabledTools.size}/{snapshot.counts.total} &bull; {t('forgedCount')}: {snapshot.counts.forged} &bull; {t('upstreamCount')}: {snapshot.counts.upstream}
               </span>
               <span style={{ display: 'flex', gap: 6 }}>
-                <button className="anima-btn" onClick={handleEnableAll}>All</button>
-                <button className="anima-btn" onClick={handleDisableAll}>None</button>
+                <button className="anima-btn" onClick={handleEnableAll}>{t('all')}</button>
+                <button className="anima-btn" onClick={handleDisableAll}>{t('none')}</button>
               </span>
             </div>
 
-            {renderToolGroup('Forged Tools', grouped.forged, 'forged')}
-            {renderToolGroup('Upstream MCP', grouped.upstream, 'upstream')}
-            {renderToolGroup('Built-in P0', grouped.builtin, 'builtin')}
+            {renderToolGroup(t('groupForged'), grouped.forged, 'forged')}
+            {renderToolGroup(t('groupUpstream'), grouped.upstream, 'upstream')}
+            {renderToolGroup(t('groupBuiltin'), grouped.builtin, 'builtin')}
           </>
         )}
 
@@ -1058,22 +1174,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
           <>
             <div className="anima-toolbar" style={{ justifyContent: 'space-between' }}>
               <button className="anima-btn" onClick={() => scanDomCalls(true)}>
-                Re-scan Latest Reply
+                {t('rescanLatest')}
               </button>
               <button className="anima-btn" onClick={() => void handleLoadAudit()}>
-                {showAudit ? 'Hide Daemon Audit' : 'Daemon Audit'}
+                {showAudit ? t('hideDaemonAudit') : t('daemonAudit')}
               </button>
             </div>
 
             {showAudit && (
               <div className="anima-card">
                 <div className="anima-group-title">
-                  <span>Recent Daemon Audit</span>
+                  <span>{t('recentDaemonAudit')}</span>
                   <span>{auditEntries.length}</span>
                 </div>
                 <pre className="anima-pre">
                   {auditEntries.length === 0
-                    ? 'No audit records yet.'
+                    ? t('noAuditRecords')
                     : auditEntries
                         .map(
                           e =>
@@ -1087,7 +1203,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             {pendingCalls.length > 0 && (
               <div className="anima-card" style={{ borderColor: 'rgba(251, 191, 36, 0.45)' }}>
                 <div className="anima-group-title" style={{ color: '#fde68a' }}>
-                  <span>Awaiting Approval</span>
+                  <span>{t('awaitingApproval')}</span>
                   <span>{pendingCalls.length}</span>
                 </div>
                 {pendingCalls.map(call => (
@@ -1096,17 +1212,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                       {call.name}{' '}
                       {HIGH_RISK_TOOLS.has(call.name) && (
                         <span className="anima-badge" style={{ background: 'rgba(244,63,94,0.2)', color: '#fda4af' }}>
-                          high-risk
+                          {t('highRisk')}
                         </span>
                       )}
                     </div>
                     <pre className="anima-pre">{JSON.stringify(call.arguments, null, 2)}</pre>
                     <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
                       <button className="anima-btn primary" onClick={() => handleApproveCall(call)}>
-                        Approve &amp; Run
+                        {t('approveAndRun')}
                       </button>
                       <button className="anima-btn danger" onClick={() => handleDenyCall(call)}>
-                        Deny
+                        {t('deny')}
                       </button>
                     </div>
                   </div>
@@ -1116,7 +1232,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
             {records.length === 0 ? (
               <div className="anima-card" style={{ color: '#94a3b8' }}>
-                No tool calls recorded in this conversation yet. Click &ldquo;Insert Tools&rdquo; below to equip the model.
+                {t('noToolCalls')}
               </div>
             ) : (
               records.map(rec => (
@@ -1138,7 +1254,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
         {tab === 'settings' && (
           <div className="anima-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <label style={{ fontSize: 12 }}>
-              Transport
+              {t('transport')}
               <select
                 className="anima-input"
                 style={{ marginTop: 4 }}
@@ -1152,13 +1268,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                   setSettings(s => ({ ...s, transport, serverUrl }));
                 }}
               >
-                <option value="websocket">WebSocket (ws://127.0.0.1:3006/ws)</option>
-                <option value="sse">SSE (http://127.0.0.1:3006/sse)</option>
+                <option value="websocket">{t('transportWs')}</option>
+                <option value="sse">{t('transportSse')}</option>
               </select>
             </label>
 
             <label style={{ fontSize: 12 }}>
-              Daemon Endpoint URI
+              {t('endpointUri')}
               <input
                 className="anima-input"
                 style={{ marginTop: 4 }}
@@ -1168,19 +1284,40 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             </label>
 
             <label style={{ fontSize: 12 }}>
-              Auth Token (optional)
+              {t('authToken')}
               <input
                 className="anima-input"
                 type="password"
                 style={{ marginTop: 4 }}
-                placeholder="Matches server.auth_token"
+                placeholder={t('authTokenPlaceholder')}
                 value={settings.authToken}
                 onChange={e => setSettings(s => ({ ...s, authToken: e.target.value }))}
               />
             </label>
 
             <label style={{ fontSize: 12 }}>
-              Approval mode
+              {t('language')}
+              <select
+                className="anima-input"
+                style={{ marginTop: 4 }}
+                value={settings.language}
+                onChange={e =>
+                  setSettings(s => ({
+                    ...s,
+                    language: e.target.value as LanguagePreference,
+                  }))
+                }
+              >
+                {LANGUAGE_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label style={{ fontSize: 12 }}>
+              {t('approvalMode')}
               <select
                 className="anima-input"
                 style={{ marginTop: 4 }}
@@ -1194,16 +1331,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                   }));
                 }}
               >
-                <option value="manual">Manual — click Approve &amp; Run for every call</option>
-                <option value="countdown">Countdown — auto-run unless cancelled</option>
-                <option value="instant">Instant — run immediately, no undo</option>
+                <option value="manual">{t('modeManual')}</option>
+                <option value="countdown">{t('modeCountdown')}</option>
+                <option value="instant">{t('modeInstant')}</option>
               </select>
             </label>
 
             {settings.approvalMode === 'countdown' && (
               <>
                 <label style={{ fontSize: 12 }}>
-                  Countdown before auto-run (ms)
+                  {t('countdownMs')}
                   <input
                     className="anima-input"
                     type="number"
@@ -1226,7 +1363,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
                 {!settings.confirmHighRisk && (
                   <label style={{ fontSize: 12 }}>
-                    Countdown for exec / delete / forge (ms)
+                    {t('highRiskCountdownMs')}
                     <input
                       className="anima-input"
                       type="number"
@@ -1249,7 +1386,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                 )}
 
                 <label className="anima-toggle">
-                  <span>Skip countdown for read-only tools</span>
+                  <span>{t('skipReadOnly')}</span>
                   <input
                     type="checkbox"
                     checked={settings.readOnlyInstant}
@@ -1261,8 +1398,41 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
               </>
             )}
 
+            <label style={{ fontSize: 12 }}>
+              {t('maxAutoRounds')}
+              <input
+                className="anima-input"
+                type="number"
+                min={0}
+                max={1000}
+                step={1}
+                style={{ marginTop: 4 }}
+                value={settings.maxAutoRounds}
+                onChange={e =>
+                  setSettings(s => ({
+                    ...s,
+                    maxAutoRounds: clampMaxAutoRounds(e.target.value),
+                  }))
+                }
+              />
+              <div style={{ marginTop: 3, fontSize: 11, color: '#94a3b8' }}>
+                {t('maxAutoRoundsHint')}
+                {brakeOn && (
+                  <>
+                    {' '}
+                    <strong>
+                      {t('autoRoundsBadge', {
+                        used: autoRounds.used,
+                        limit: settings.maxAutoRounds,
+                      })}
+                    </strong>
+                  </>
+                )}
+              </div>
+            </label>
+
             <label className="anima-toggle">
-              <span>Require approval for exec / delete / forge</span>
+              <span>{t('requireHighRisk')}</span>
               <input
                 type="checkbox"
                 checked={settings.confirmHighRisk}
@@ -1271,7 +1441,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             </label>
 
             <label className="anima-toggle">
-              <span>Auto-insert &lt;anima_result&gt; into chat</span>
+              <span>{t('autoInsert')}</span>
               <input
                 type="checkbox"
                 checked={settings.autoInsert}
@@ -1280,7 +1450,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             </label>
 
             <label className="anima-toggle">
-              <span>Auto-send after result insertion</span>
+              <span>{t('autoSend')}</span>
               <input
                 type="checkbox"
                 checked={settings.autoSend}
@@ -1289,7 +1459,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             </label>
 
             <label className="anima-toggle">
-              <span>Show inline composer chip (⚡ MCP)</span>
+              <span>{t('showInlineChip')}</span>
               <input
                 type="checkbox"
                 checked={settings.showInlineChip}
@@ -1298,7 +1468,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             </label>
 
             <label className="anima-toggle">
-              <span>Auto-attach large results as .txt file</span>
+              <span>{t('autoAttachLarge')}</span>
               <input
                 type="checkbox"
                 checked={settings.autoAttachLargeResults}
@@ -1310,7 +1480,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
             {settings.autoAttachLargeResults && (
               <label style={{ fontSize: 12 }}>
-                Attachment threshold (chars)
+                {t('attachmentThreshold')}
                 <input
                   className="anima-input"
                   type="number"
@@ -1329,7 +1499,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
             )}
 
             <label className="anima-toggle">
-              <span>BM25 intent routing before instruction insert</span>
+              <span>{t('bm25Routing')}</span>
               <input
                 type="checkbox"
                 checked={settings.bm25Routing}
@@ -1339,7 +1509,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
             {settings.bm25Routing && (
               <label style={{ fontSize: 12 }}>
-                BM25 Top-K tools
+                {t('bm25TopK')}
                 <input
                   className="anima-input"
                   type="number"
@@ -1360,16 +1530,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
                 style={{ flex: 1 }}
                 onClick={async () => {
                   await sendRuntime({ type: 'ANIMA_RECONNECT', settings });
-                  showToast('Saved & reconnecting...');
+                  showToast(t('toastSaved'));
                 }}
               >
-                Save &amp; Reconnect
+                {t('saveReconnect')}
               </button>
               <button
                 className="anima-btn"
                 onClick={() => void sendRuntime({ type: 'ANIMA_DISCONNECT' })}
               >
-                Disconnect
+                {t('disconnect')}
               </button>
             </div>
           </div>
@@ -1378,13 +1548,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
       <div className="anima-footer">
         <button className="anima-btn primary" style={{ flex: 1 }} onClick={() => void handleInsertInstructions()}>
-          Insert Tools ({enabledTools.size})
+          {t('insertTools')} ({enabledTools.size})
         </button>
         <button
           className="anima-btn"
           onClick={() => void sendRuntime({ type: 'ANIMA_RECONNECT' })}
         >
-          Reconnect
+          {t('reconnect')}
         </button>
       </div>
     </div>

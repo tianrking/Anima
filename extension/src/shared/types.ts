@@ -1,3 +1,5 @@
+import type { LanguagePreference } from './i18n.ts';
+
 export type ToolOrigin = 'builtin' | 'forged' | 'upstream';
 
 export type TransportType = 'websocket' | 'sse';
@@ -54,6 +56,13 @@ export interface BridgeSettings {
   autoAttachLargeResults: boolean;
   largeResultThreshold: number;
   showInlineChip: boolean;
+  /** UI language; `auto` follows the browser. */
+  language: LanguagePreference;
+  /**
+   * How many consecutive rounds may run without a human before automation
+   * pauses itself. `0` removes the brake entirely.
+   */
+  maxAutoRounds: number;
 }
 
 export const DEFAULT_BRIDGE_SETTINGS: BridgeSettings = {
@@ -73,6 +82,8 @@ export const DEFAULT_BRIDGE_SETTINGS: BridgeSettings = {
   autoAttachLargeResults: true,
   largeResultThreshold: 12000,
   showInlineChip: true,
+  language: 'auto',
+  maxAutoRounds: 25,
 };
 
 export const HIGH_RISK_TOOLS = new Set([
@@ -163,6 +174,8 @@ export interface DaemonSnapshot {
   counts: ToolCounts;
   hotLoadedNames: string[];
   pendingGrants: PendingGrant[];
+  /** Daemon version from the MCP handshake; absent until one has completed. */
+  daemonVersion?: string;
 }
 
 export type RuntimeRequest =

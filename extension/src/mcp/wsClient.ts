@@ -1,4 +1,5 @@
 import type { PendingGrant } from '../shared/types.ts';
+import { bridgeVersion, readServerInfo, type McpServerInfo } from '../shared/version.ts';
 
 export interface McpToolDef {
   name: string;
@@ -18,6 +19,8 @@ export interface McpTransportClient {
   ping(timeoutMs?: number): Promise<void>;
   close(): void;
   isOpen(): boolean;
+  /** Daemon identity from the handshake, or null before one has completed. */
+  getServerInfo(): McpServerInfo | null;
 }
 
 interface PendingRpc {
@@ -45,6 +48,7 @@ export class AnimaWsClient implements McpTransportClient {
   private onToolsChanged?: () => void;
   private onGrantEvent?: (method: string, grant: PendingGrant) => void;
   private onDisconnected?: (reason: string) => void;
+  private serverInfo: McpServerInfo | null = null;
 
   constructor(
     url: string,
@@ -119,17 +123,22 @@ export class AnimaWsClient implements McpTransportClient {
       };
     });
 
-    await this.request(
+    const initialized = await this.request(
       'initialize',
       {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'anima-bridge', version: '0.2.0' },
+        clientInfo: { name: 'anima-bridge', version: bridgeVersion() },
       },
       8000,
     );
+    this.serverInfo = readServerInfo(initialized);
 
     this.sendRaw({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  }
+
+  getServerInfo(): McpServerInfo | null {
+    return this.serverInfo;
   }
 
   async listTools(): Promise<McpToolDef[]> {

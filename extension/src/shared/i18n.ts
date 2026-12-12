@@ -1,0 +1,407 @@
+/**
+ * UI translations for the Bridge.
+ *
+ * English is the key source: every other locale is a `Partial` of it, so a
+ * missing or newly added string falls back to English rather than rendering a
+ * blank label, and `tsc` rejects a key that does not exist in English.
+ */
+
+export const LOCALES = ['en', 'zh-TW', 'zh-CN', 'es'] as const;
+export type Locale = (typeof LOCALES)[number];
+
+/** What the user picked. `auto` follows the browser UI language. */
+export type LanguagePreference = Locale | 'auto';
+
+export const LANGUAGE_OPTIONS: Array<{ value: LanguagePreference; label: string }> = [
+  { value: 'auto', label: 'Auto (browser language)' },
+  { value: 'en', label: 'English' },
+  { value: 'zh-TW', label: '繁體中文' },
+  { value: 'zh-CN', label: '简体中文' },
+  { value: 'es', label: 'Español' },
+];
+
+const en = {
+  // Header, tabs, floating pill
+  brand: 'Anima Bridge',
+  pill: 'Anima',
+  hide: 'Hide',
+  tabTools: 'Tools',
+  tabActivity: 'Activity',
+  tabSettings: 'Settings',
+  authBadge: 'Auth',
+
+  // Tools tab
+  searchPlaceholder: 'Search tools...',
+  refresh: 'Refresh',
+  all: 'All',
+  none: 'None',
+  enabledCount: 'Enabled',
+  forgedCount: 'Forged',
+  upstreamCount: 'Upstream',
+  groupForged: 'Forged Tools',
+  groupUpstream: 'Upstream MCP',
+  groupBuiltin: 'Built-in P0',
+
+  // Activity tab
+  rescanLatest: 'Re-scan Latest Reply',
+  daemonAudit: 'Daemon Audit',
+  hideDaemonAudit: 'Hide Daemon Audit',
+  recentDaemonAudit: 'Recent Daemon Audit',
+  noAuditRecords: 'No audit records yet.',
+  awaitingApproval: 'Awaiting Approval',
+  highRisk: 'high-risk',
+  approveAndRun: 'Approve & Run',
+  deny: 'Deny',
+  noToolCalls: 'No tool calls recorded in this conversation yet. Click “Insert Tools” below to equip the model.',
+
+  // Settings tab
+  transport: 'Transport',
+  transportWs: 'WebSocket (ws://127.0.0.1:3006/ws)',
+  transportSse: 'SSE (http://127.0.0.1:3006/sse)',
+  endpointUri: 'Daemon Endpoint URI',
+  authToken: 'Auth Token (optional)',
+  authTokenPlaceholder: 'Matches server.auth_token',
+  language: 'Language',
+  approvalMode: 'Approval mode',
+  modeManual: 'Manual — click Approve & Run for every call',
+  modeCountdown: 'Countdown — auto-run unless cancelled',
+  modeInstant: 'Instant — run immediately, no undo',
+  countdownMs: 'Countdown before auto-run (ms)',
+  highRiskCountdownMs: 'Countdown for exec / delete / forge (ms)',
+  skipReadOnly: 'Skip countdown for read-only tools',
+  requireHighRisk: 'Require approval for exec / delete / forge',
+  autoInsert: 'Auto-insert <anima_result> into chat',
+  autoSend: 'Auto-send after result insertion',
+  showInlineChip: 'Show inline composer chip (⚡ MCP)',
+  autoAttachLarge: 'Auto-attach large results as .txt file',
+  attachmentThreshold: 'Attachment threshold (chars)',
+  bm25Routing: 'BM25 intent routing before instruction insert',
+  bm25TopK: 'BM25 Top-K tools',
+  saveReconnect: 'Save & Reconnect',
+  disconnect: 'Disconnect',
+
+  // Footer
+  insertTools: 'Insert Tools',
+  reconnect: 'Reconnect',
+
+  // Versions
+  versionBridge: 'Bridge',
+  versionDaemon: 'Daemon',
+  versionUnknown: 'not connected',
+  versionMismatch:
+    'Bridge v{bridge} and daemon v{daemon} are different releases. Reload the extension, or run `anima restart` after updating.',
+
+  // Autonomous-loop guard
+  maxAutoRounds: 'Pause automation after N consecutive auto-runs',
+  maxAutoRoundsHint: '0 disables the brake and lets the loop run without limit.',
+  autoRunsPausedTitle: 'Automation paused',
+  autoRunsPausedBody:
+    'Reached {limit} automatic rounds in a row without you stepping in. Tool calls now wait for approval again.',
+  resumeAutomation: 'Resume automation',
+  autoRoundsBadge: 'auto {used}/{limit}',
+
+  // Toasts
+  toastSaved: 'Saved & reconnecting...',
+  toastAutoSendSkipped: 'Auto-send skipped. The result was inserted into the composer.',
+  toastResultLeft: 'Result left in the composer. Review it before sending.',
+  toastInsertFailed: 'Could not insert tool result. Open Activity to see it.',
+  toastCapabilityAuthorized: 'Capability authorized & activated',
+  toastCapabilityDenied: 'Capability request denied',
+  toastAutomationPaused: 'Automation paused after {limit} auto-runs. Approve to continue.',
+  toastAutomationResumed: 'Automation resumed.',
+};
+
+/** Every translatable string, keyed by id. */
+export type Messages = typeof en;
+export type MessageKey = keyof Messages;
+
+const zhTW: Partial<Messages> = {
+  brand: 'Anima Bridge',
+  hide: '收起',
+  tabTools: '工具',
+  tabActivity: '活動',
+  tabSettings: '設定',
+  authBadge: '待授權',
+
+  searchPlaceholder: '搜尋工具…',
+  refresh: '重新整理',
+  all: '全選',
+  none: '全不選',
+  enabledCount: '已啟用',
+  forgedCount: '鍛造',
+  upstreamCount: '上游',
+  groupForged: '鍛造工具',
+  groupUpstream: '上游 MCP',
+  groupBuiltin: '內建 P0',
+
+  rescanLatest: '重新掃描最新回覆',
+  daemonAudit: 'Daemon 審計',
+  hideDaemonAudit: '隱藏 Daemon 審計',
+  recentDaemonAudit: '近期 Daemon 審計',
+  noAuditRecords: '尚無審計紀錄。',
+  awaitingApproval: '等待審批',
+  highRisk: '高風險',
+  approveAndRun: '批准並執行',
+  deny: '拒絕',
+  noToolCalls: '這個對話還沒有工具呼叫紀錄。點下方的「Insert Tools」把工具交給模型。',
+
+  transport: '傳輸方式',
+  endpointUri: 'Daemon 端點 URI',
+  authToken: '驗證權杖（選填）',
+  authTokenPlaceholder: '需與 server.auth_token 相同',
+  language: '語言',
+  approvalMode: '審批模式',
+  modeManual: '手動 — 每次呼叫都要按「批准並執行」',
+  modeCountdown: '倒數 — 未取消就自動執行',
+  modeInstant: '立即 — 偵測到就執行，無法反悔',
+  countdownMs: '自動執行前的倒數（毫秒）',
+  highRiskCountdownMs: 'exec / delete / forge 的倒數（毫秒）',
+  skipReadOnly: '唯讀工具跳過倒數',
+  requireHighRisk: 'exec / delete / forge 一律需要審批',
+  autoInsert: '自動把 <anima_result> 插入對話',
+  autoSend: '插入結果後自動送出',
+  showInlineChip: '在輸入框顯示快捷晶片（⚡ MCP）',
+  autoAttachLarge: '超長結果自動轉成 .txt 附件',
+  attachmentThreshold: '附件門檻（字元數）',
+  bm25Routing: '插入說明前先做 BM25 意圖路由',
+  bm25TopK: 'BM25 Top-K 工具數',
+  saveReconnect: '儲存並重新連線',
+  disconnect: '中斷連線',
+
+  insertTools: '插入工具',
+  reconnect: '重新連線',
+
+  versionBridge: '擴充功能',
+  versionDaemon: 'Daemon',
+  versionUnknown: '未連線',
+  versionMismatch:
+    '擴充功能 v{bridge} 與 daemon v{daemon} 版本不一致。請重新載入擴充功能，或更新後執行 `anima restart`。',
+
+  maxAutoRounds: '連續自動執行幾輪後暫停',
+  maxAutoRoundsHint: '設為 0 代表取消煞車，讓循環無限制執行。',
+  autoRunsPausedTitle: '自動化已暫停',
+  autoRunsPausedBody: '已連續自動執行 {limit} 輪而你都沒有介入。工具呼叫現在重新需要審批。',
+  resumeAutomation: '恢復自動化',
+  autoRoundsBadge: '自動 {used}/{limit}',
+
+  toastSaved: '已儲存，重新連線中…',
+  toastAutoSendSkipped: '已略過自動送出，結果已插入輸入框。',
+  toastResultLeft: '結果留在輸入框，請確認後再送出。',
+  toastInsertFailed: '無法插入工具結果，請到「活動」分頁查看。',
+  toastCapabilityAuthorized: '能力已授權並啟用',
+  toastCapabilityDenied: '能力請求已拒絕',
+  toastAutomationPaused: '已連續自動執行 {limit} 輪，自動化暫停。批准後繼續。',
+  toastAutomationResumed: '自動化已恢復。',
+};
+
+const zhCN: Partial<Messages> = {
+  brand: 'Anima Bridge',
+  hide: '收起',
+  tabTools: '工具',
+  tabActivity: '活动',
+  tabSettings: '设置',
+  authBadge: '待授权',
+
+  searchPlaceholder: '搜索工具…',
+  refresh: '刷新',
+  all: '全选',
+  none: '全不选',
+  enabledCount: '已启用',
+  forgedCount: '锻造',
+  upstreamCount: '上游',
+  groupForged: '锻造工具',
+  groupUpstream: '上游 MCP',
+  groupBuiltin: '内置 P0',
+
+  rescanLatest: '重新扫描最新回复',
+  daemonAudit: 'Daemon 审计',
+  hideDaemonAudit: '隐藏 Daemon 审计',
+  recentDaemonAudit: '近期 Daemon 审计',
+  noAuditRecords: '暂无审计记录。',
+  awaitingApproval: '等待审批',
+  highRisk: '高风险',
+  approveAndRun: '批准并执行',
+  deny: '拒绝',
+  noToolCalls: '本对话还没有工具调用记录。点下方的「Insert Tools」把工具交给模型。',
+
+  transport: '传输方式',
+  endpointUri: 'Daemon 端点 URI',
+  authToken: '鉴权令牌（可选）',
+  authTokenPlaceholder: '需与 server.auth_token 一致',
+  language: '语言',
+  approvalMode: '审批模式',
+  modeManual: '手动 — 每次调用都要点「批准并执行」',
+  modeCountdown: '倒计时 — 不取消就自动执行',
+  modeInstant: '立即 — 检测到就执行，无法撤销',
+  countdownMs: '自动执行前的倒计时（毫秒）',
+  highRiskCountdownMs: 'exec / delete / forge 的倒计时（毫秒）',
+  skipReadOnly: '只读工具跳过倒计时',
+  requireHighRisk: 'exec / delete / forge 一律需要审批',
+  autoInsert: '自动把 <anima_result> 插入对话',
+  autoSend: '插入结果后自动发送',
+  showInlineChip: '在输入框显示快捷标签（⚡ MCP）',
+  autoAttachLarge: '超长结果自动转成 .txt 附件',
+  attachmentThreshold: '附件阈值（字符数）',
+  bm25Routing: '插入说明前先做 BM25 意图路由',
+  bm25TopK: 'BM25 Top-K 工具数',
+  saveReconnect: '保存并重连',
+  disconnect: '断开连接',
+
+  insertTools: '插入工具',
+  reconnect: '重新连接',
+
+  versionBridge: '扩展',
+  versionDaemon: 'Daemon',
+  versionUnknown: '未连接',
+  versionMismatch:
+    '扩展 v{bridge} 与 daemon v{daemon} 版本不一致。请重新加载扩展，或更新后执行 `anima restart`。',
+
+  maxAutoRounds: '连续自动执行几轮后暂停',
+  maxAutoRoundsHint: '设为 0 表示取消刹车，让循环无限制运行。',
+  autoRunsPausedTitle: '自动化已暂停',
+  autoRunsPausedBody: '已连续自动执行 {limit} 轮而你都没有介入。工具调用现在重新需要审批。',
+  resumeAutomation: '恢复自动化',
+  autoRoundsBadge: '自动 {used}/{limit}',
+
+  toastSaved: '已保存，正在重连…',
+  toastAutoSendSkipped: '已跳过自动发送，结果已插入输入框。',
+  toastResultLeft: '结果留在输入框，请确认后再发送。',
+  toastInsertFailed: '无法插入工具结果，请到「活动」标签页查看。',
+  toastCapabilityAuthorized: '能力已授权并激活',
+  toastCapabilityDenied: '能力请求已拒绝',
+  toastAutomationPaused: '已连续自动执行 {limit} 轮，自动化暂停。批准后继续。',
+  toastAutomationResumed: '自动化已恢复。',
+};
+
+const es: Partial<Messages> = {
+  brand: 'Anima Bridge',
+  hide: 'Ocultar',
+  tabTools: 'Herramientas',
+  tabActivity: 'Actividad',
+  tabSettings: 'Ajustes',
+  authBadge: 'Autorizar',
+
+  searchPlaceholder: 'Buscar herramientas…',
+  refresh: 'Actualizar',
+  all: 'Todas',
+  none: 'Ninguna',
+  enabledCount: 'Activas',
+  forgedCount: 'Forjadas',
+  upstreamCount: 'Upstream',
+  groupForged: 'Herramientas forjadas',
+  groupUpstream: 'MCP upstream',
+  groupBuiltin: 'Integradas P0',
+
+  rescanLatest: 'Reanalizar última respuesta',
+  daemonAudit: 'Auditoría del daemon',
+  hideDaemonAudit: 'Ocultar auditoría',
+  recentDaemonAudit: 'Auditoría reciente del daemon',
+  noAuditRecords: 'Aún no hay registros de auditoría.',
+  awaitingApproval: 'Esperando aprobación',
+  highRisk: 'alto riesgo',
+  approveAndRun: 'Aprobar y ejecutar',
+  deny: 'Denegar',
+  noToolCalls: 'Aún no hay llamadas en esta conversación. Pulsa «Insert Tools» abajo para equipar al modelo.',
+
+  transport: 'Transporte',
+  endpointUri: 'URI del daemon',
+  authToken: 'Token de autenticación (opcional)',
+  authTokenPlaceholder: 'Debe coincidir con server.auth_token',
+  language: 'Idioma',
+  approvalMode: 'Modo de aprobación',
+  modeManual: 'Manual — pulsa Aprobar y ejecutar en cada llamada',
+  modeCountdown: 'Cuenta atrás — se ejecuta salvo que canceles',
+  modeInstant: 'Instantáneo — se ejecuta al detectarse, sin vuelta atrás',
+  countdownMs: 'Cuenta atrás antes de ejecutar (ms)',
+  highRiskCountdownMs: 'Cuenta atrás para exec / delete / forge (ms)',
+  skipReadOnly: 'Omitir la cuenta atrás en herramientas de solo lectura',
+  requireHighRisk: 'Exigir aprobación para exec / delete / forge',
+  autoInsert: 'Insertar <anima_result> automáticamente',
+  autoSend: 'Enviar automáticamente tras insertar el resultado',
+  showInlineChip: 'Mostrar el chip en el compositor (⚡ MCP)',
+  autoAttachLarge: 'Adjuntar resultados largos como archivo .txt',
+  attachmentThreshold: 'Umbral de adjunto (caracteres)',
+  bm25Routing: 'Enrutado de intención BM25 antes de insertar',
+  bm25TopK: 'Herramientas Top-K de BM25',
+  saveReconnect: 'Guardar y reconectar',
+  disconnect: 'Desconectar',
+
+  insertTools: 'Insertar herramientas',
+  reconnect: 'Reconectar',
+
+  versionBridge: 'Extensión',
+  versionDaemon: 'Daemon',
+  versionUnknown: 'sin conexión',
+  versionMismatch:
+    'La extensión v{bridge} y el daemon v{daemon} son versiones distintas. Recarga la extensión o ejecuta `anima restart` tras actualizar.',
+
+  maxAutoRounds: 'Pausar tras N ejecuciones automáticas seguidas',
+  maxAutoRoundsHint: '0 desactiva el freno y deja que el bucle corra sin límite.',
+  autoRunsPausedTitle: 'Automatización en pausa',
+  autoRunsPausedBody:
+    'Se alcanzaron {limit} rondas automáticas seguidas sin que intervinieras. Las llamadas vuelven a esperar aprobación.',
+  resumeAutomation: 'Reanudar automatización',
+  autoRoundsBadge: 'auto {used}/{limit}',
+
+  toastSaved: 'Guardado, reconectando…',
+  toastAutoSendSkipped: 'Envío automático omitido. El resultado quedó en el compositor.',
+  toastResultLeft: 'El resultado quedó en el compositor. Revísalo antes de enviar.',
+  toastInsertFailed: 'No se pudo insertar el resultado. Ábrelo en Actividad.',
+  toastCapabilityAuthorized: 'Capacidad autorizada y activada',
+  toastCapabilityDenied: 'Solicitud de capacidad denegada',
+  toastAutomationPaused: 'Automatización en pausa tras {limit} ejecuciones. Aprueba para continuar.',
+  toastAutomationResumed: 'Automatización reanudada.',
+};
+
+const CATALOGUE: Record<Locale, Partial<Messages>> = {
+  en,
+  'zh-TW': zhTW,
+  'zh-CN': zhCN,
+  es,
+};
+
+/**
+ * Maps a BCP-47 tag onto a locale we ship.
+ *
+ * Chinese is split by script rather than region: `zh-HK` and `zh-MO` are
+ * traditional like `zh-TW`, while a bare `zh` or `zh-SG` is simplified. Anything
+ * unrecognised falls back to English.
+ */
+export function resolveLocale(tag: string | undefined): Locale {
+  const raw = (tag ?? '').trim().toLowerCase();
+  if (!raw) return 'en';
+  if (raw.startsWith('es')) return 'es';
+  if (raw.startsWith('zh')) {
+    if (/\b(hant|tw|hk|mo)\b/.test(raw.replace(/-/g, ' '))) return 'zh-TW';
+    return 'zh-CN';
+  }
+  if (raw.startsWith('en')) return 'en';
+  return 'en';
+}
+
+/** Turns a stored preference into the locale to actually render. */
+export function effectiveLocale(pref: LanguagePreference, browserTag?: string): Locale {
+  if (pref && pref !== 'auto' && (LOCALES as readonly string[]).includes(pref)) {
+    return pref;
+  }
+  return resolveLocale(browserTag);
+}
+
+/**
+ * Builds a lookup for one locale.
+ *
+ * `vars` fill `{placeholder}` slots. An unknown key returns the key itself so a
+ * mistake shows up as a visible identifier instead of an empty element.
+ */
+export function createTranslator(locale: Locale) {
+  const table = CATALOGUE[locale] ?? {};
+  return function t(key: MessageKey, vars?: Record<string, string | number>): string {
+    const template = (table[key] ?? en[key] ?? key) as string;
+    if (!vars) return template;
+    return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+      Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match,
+    );
+  };
+}
+
+export type Translator = ReturnType<typeof createTranslator>;

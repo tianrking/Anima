@@ -98,6 +98,17 @@ export const ANIMA_SHADOW_CSS = `
   color: #cbd5e1;
 }
 
+.anima-version-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  font-size: 11px;
+  color: #94a3b8;
+  background: #0f172a;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
 .anima-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

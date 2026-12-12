@@ -67,3 +67,33 @@ test('migration is idempotent', () => {
   const twice = migrateBridgeSettings(once);
   assert.deepEqual(twice, once);
 });
+
+test('settings written before language and the brake existed gain safe defaults', () => {
+  const settings = migrateBridgeSettings({ approvalMode: 'instant' });
+  assert.equal(settings.language, 'auto');
+  assert.equal(settings.maxAutoRounds, 25);
+});
+
+test('an invalid language falls back to auto', () => {
+  assert.equal(migrateBridgeSettings({ language: 'klingon' }).language, 'auto');
+  assert.equal(migrateBridgeSettings({ language: 42 }).language, 'auto');
+  // Every shipped locale survives untouched.
+  for (const locale of ['en', 'zh-TW', 'zh-CN', 'es']) {
+    assert.equal(migrateBridgeSettings({ language: locale }).language, locale);
+  }
+});
+
+test('the automation brake keeps 0 but rejects nonsense', () => {
+  // 0 is meaningful: it disables the brake, so it must not be "corrected".
+  assert.equal(migrateBridgeSettings({ maxAutoRounds: 0 }).maxAutoRounds, 0);
+  assert.equal(migrateBridgeSettings({ maxAutoRounds: 5 }).maxAutoRounds, 5);
+  assert.equal(migrateBridgeSettings({ maxAutoRounds: 7.9 }).maxAutoRounds, 7);
+  assert.equal(migrateBridgeSettings({ maxAutoRounds: -3 }).maxAutoRounds, 25);
+  assert.equal(migrateBridgeSettings({ maxAutoRounds: 'lots' }).maxAutoRounds, 25);
+  assert.equal(migrateBridgeSettings({ maxAutoRounds: 10 ** 9 }).maxAutoRounds, 1000);
+});
+
+test('migration stays idempotent with the new fields', () => {
+  const once = migrateBridgeSettings({ language: 'zh-CN', maxAutoRounds: 8 });
+  assert.deepEqual(migrateBridgeSettings(once), once);
+});

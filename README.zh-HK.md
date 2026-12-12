@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-60%20passing-0f172a?style=flat-square&color=10b981" alt="60 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-78%20passing-0f172a?style=flat-square&color=10b981" alt="78 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -73,7 +73,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # 或 ~/.bashrc
 exec $SHELL
 ```
 
-在指令前加上 `ANIMA_INSTALL_DIR=/usr/local/bin` 可安裝到已在 `PATH` 的位置，或用 `ANIMA_VERSION=v0.2.3` 指定特定版本。
+在指令前加上 `ANIMA_INSTALL_DIR=/usr/local/bin` 可安裝到已在 `PATH` 的位置，或用 `ANIMA_VERSION=v0.2.4` 指定特定版本。
 
 **Windows**（`x86_64` / `ARM64`，安裝至 `%LOCALAPPDATA%\Anima\bin` 並更新使用者 `PATH`）：
 
@@ -158,6 +158,29 @@ anima start           # 服務於 127.0.0.1:3006
 
 > [!WARNING]
 > 審批閘門位於擴充功能，而非 daemon。它攔的是**模型**，不是你機器上的其他程式。任何能連到 `127.0.0.1:3006` 的東西都能直接呼叫工具——若你在意這點，請設定 `server.auth_token`。
+
+### 無人值守運行
+
+要讓一段對話自己跑到底——模型發出呼叫、Anima 執行、結果送回、模型繼續——**三個設定必須同時到位**：
+
+| 設定 | 設成 | 原因 |
+| --- | --- | --- |
+| **Approval mode** | `Instant` | **不是 Countdown。** 分頁切到背景時倒數會**停住**，因為看不見的倒數不算撤銷窗口。Instant 完全不碰時鐘，背景分頁照跑。 |
+| **Auto-send after result insertion** | 開 | 否則結果只會寫進輸入框，等你按送出。 |
+| **Require approval for exec / delete / forge** | 關 | 它凌駕於模式之上，開著時那四個工具在 Instant 下依然會停下等你。 |
+
+自動送出只在插入前輸入框**為空**、且插入後內容正好等於該結果時才觸發——你的草稿永遠不會被誤送，也不可能有別的文字被當成結果送出去。
+
+> [!CAUTION]
+> 三者同時設好之後，`exec_command` 與 `delete_file` 將零確認執行且無法撤銷。這就是取捨：不存在「既能無人值守、又能逐一審查危險呼叫」的設定組合。
+
+**煞車機制。** 模型陷入重試迴圈時，看起來和正在推進完全一樣，只有你分得出來。所以自動化有一份預算：**連續自動執行幾輪後暫停**（預設 **25**）。用完後自動執行停止，下一個呼叫退回手動審批——不會遺失任何東西，迴圈只是停在原地等你來看。批准、拒絕、按下 **恢復自動化**、或切換到另一個對話，都會把預算加滿。設為 `0` 即取消煞車，讓迴圈無限制執行。
+
+### 語言
+
+**Settings → Language** 可在 English、繁體中文、简体中文、Español 之間切換。預設跟隨瀏覽器語言，並把 `zh-HK`、`zh-MO` 與 `zh-TW` 一併對應到繁體。
+
+側邊欄標題與工具列彈出視窗都會並排顯示 **擴充功能** 與 **Daemon** 的版本，兩者版本不一致時會標示出來——最常見的原因是 `pnpm build` 之後忘了到 `chrome://extensions/` 按 **↻ 重新載入**。
 
 ---
 

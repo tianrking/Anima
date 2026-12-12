@@ -1,6 +1,7 @@
 import type { PendingGrant } from '../shared/types.ts';
 import { appendAuthTokenToUrl } from './wsClient.ts';
 import type { McpCallResult, McpToolDef, McpTransportClient } from './wsClient.ts';
+import { bridgeVersion, readServerInfo, type McpServerInfo } from '../shared/version.ts';
 
 interface PendingRpc {
   resolve: (result: unknown) => void;
@@ -18,6 +19,7 @@ export class AnimaSseClient implements McpTransportClient {
   private open = false;
   private onToolsChanged?: () => void;
   private onGrantEvent?: (method: string, grant: PendingGrant) => void;
+  private serverInfo: McpServerInfo | null = null;
   private onDisconnected?: (reason: string) => void;
 
   constructor(
@@ -112,17 +114,22 @@ export class AnimaSseClient implements McpTransportClient {
     this.postUrl = new URL(endpointPath, this.sseUrl).toString();
     this.open = true;
 
-    await this.request(
+    const initialized = await this.request(
       'initialize',
       {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'anima-bridge-sse', version: '0.2.0' },
+        clientInfo: { name: 'anima-bridge-sse', version: bridgeVersion() },
       },
       8000,
     );
+    this.serverInfo = readServerInfo(initialized);
 
     await this.postJson({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  }
+
+  getServerInfo(): McpServerInfo | null {
+    return this.serverInfo;
   }
 
   async listTools(): Promise<McpToolDef[]> {
