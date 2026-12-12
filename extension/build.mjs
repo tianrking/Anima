@@ -9,9 +9,25 @@ const distDir = path.join(rootDir, 'dist');
 const firefoxDistDir = path.join(rootDir, 'dist-firefox');
 const publicDir = path.join(rootDir, 'public');
 
-fs.rmSync(distDir, { recursive: true, force: true });
-fs.rmSync(firefoxDistDir, { recursive: true, force: true });
-fs.mkdirSync(distDir, { recursive: true });
+/**
+ * Empties a build directory without removing the directory itself.
+ *
+ * Chrome holds an unpacked extension by path. Deleting and recreating that
+ * directory makes it vanish mid-build, and Chrome disables the extension with
+ * "manifest file is missing or unreadable" — so a plain `pnpm build` would
+ * knock a loaded dev extension offline. Keeping the inode means `dist/` can
+ * stay loaded in `chrome://extensions/` across rebuilds, and picking up a
+ * change is just the ↻ reload button.
+ */
+function emptyDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const entry of fs.readdirSync(dir)) {
+    fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+  }
+}
+
+emptyDir(distDir);
+emptyDir(firefoxDistDir);
 
 // 1. Background Service Worker (self-contained ES module)
 await build({

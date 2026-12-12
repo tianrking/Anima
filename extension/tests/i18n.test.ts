@@ -74,6 +74,10 @@ test('no locale renders an empty string for any key', () => {
     'resumeAutomation',
     'versionBridge',
     'versionDaemon',
+    'versionsTitle',
+    'versionsInSync',
+    'versionsDisconnected',
+    'versionsReloadHint',
     'insertTools',
     'reconnect',
   ];

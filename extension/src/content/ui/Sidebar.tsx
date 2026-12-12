@@ -1253,6 +1253,61 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive }) => {
 
         {tab === 'settings' && (
           <div className="anima-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {/* Versions first: it is the first thing to check when something
+                looks stale, and the fix differs per side. */}
+            <div
+              style={{
+                padding: 8,
+                borderRadius: 8,
+                background: 'rgba(15,23,42,0.6)',
+                border: `1px solid ${
+                  versionMismatch ? 'rgba(251,191,36,0.45)' : 'rgba(148,163,184,0.18)'
+                }`,
+              }}
+            >
+              <div className="anima-group-title" style={{ marginBottom: 6 }}>
+                <span>{t('versionsTitle')}</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                <span style={{ color: '#94a3b8' }}>{t('versionBridge')}</span>
+                <strong>v{extVersion}</strong>
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  fontSize: 12,
+                  marginTop: 3,
+                }}
+              >
+                <span style={{ color: '#94a3b8' }}>{t('versionDaemon')}</span>
+                <strong style={{ color: snapshot.daemonVersion ? undefined : '#94a3b8' }}>
+                  {snapshot.daemonVersion ? `v${snapshot.daemonVersion}` : t('versionUnknown')}
+                </strong>
+              </div>
+              <div
+                style={{
+                  marginTop: 6,
+                  fontSize: 11,
+                  color: versionMismatch ? '#fde68a' : '#94a3b8',
+                }}
+              >
+                {versionMismatch
+                  ? t('versionMismatch', {
+                      bridge: extVersion,
+                      daemon: snapshot.daemonVersion ?? '?',
+                    })
+                  : snapshot.daemonVersion
+                    ? t('versionsInSync')
+                    : t('versionsDisconnected')}
+              </div>
+              {versionMismatch && (
+                <div style={{ marginTop: 4, fontSize: 11, color: '#94a3b8' }}>
+                  {t('versionsReloadHint')}
+                </div>
+              )}
+            </div>
+
             <label style={{ fontSize: 12 }}>
               {t('transport')}
               <select

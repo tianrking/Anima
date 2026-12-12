@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-78%20passing-0f172a?style=flat-square&color=10b981" alt="78 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-80%20passing-0f172a?style=flat-square&color=10b981" alt="80 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -73,7 +73,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # o ~/.bashrc
 exec $SHELL
 ```
 
-Antepón `ANIMA_INSTALL_DIR=/usr/local/bin` para instalar en una ruta que ya esté en el `PATH`, o `ANIMA_VERSION=v0.2.4` para fijar una versión concreta.
+Antepón `ANIMA_INSTALL_DIR=/usr/local/bin` para instalar en una ruta que ya esté en el `PATH`, o `ANIMA_VERSION=v0.2.5` para fijar una versión concreta.
 
 **Windows** (`x86_64` / `ARM64`, instala en `%LOCALAPPDATA%\Anima\bin` y actualiza tu `PATH`):
 
@@ -180,7 +180,7 @@ El envío automático solo se dispara si el compositor estaba **vacío** antes d
 
 **Settings → Language** cambia la extensión entre English, 繁體中文, 简体中文 y Español. Por defecto sigue al navegador, asignando `zh-HK` y `zh-MO` a caracteres tradicionales junto con `zh-TW`.
 
-Tanto la cabecera de la barra lateral como el popup muestran las versiones de la **extensión** y del **daemon**, y avisan cuando son versiones distintas — lo habitual es un `pnpm build` que no se ha recogido con **↻ recargar** en `chrome://extensions/`.
+**Settings → Versiones** lista las versiones de la **extensión** y del **daemon** e indica si coinciden; la cabecera de la barra lateral y el popup muestran el mismo par de un vistazo. Una discrepancia se señala explícitamente — lo habitual es un `pnpm build` que no se ha recogido con **↻ recargar** en `chrome://extensions/`, o un daemon al que le falta `anima restart`.
 
 ---
 
@@ -503,6 +503,20 @@ cd daemon && cargo build --release --locked
 # Extensión → dist/ (Chrome, Edge, Brave, Arc) y dist-firefox/ (Firefox)
 cd ../extension && pnpm install --frozen-lockfile && pnpm build
 ```
+
+### Iterar sobre la extensión
+
+> [!IMPORTANT]
+> Para desarrollar, usa **Cargar descomprimida** con `extension/dist/`, **no** con un release descomprimido. Un zip de release es una instantánea congelada: nunca cambia, así que ↻ recargar sigue sirviendo la misma compilación vieja y la versión en `chrome://extensions/` no se mueve por muchas veces que recompiles. `dist/` es la salida viva del build: cada `pnpm build` queda a un ↻ de ejecutarse.
+
+```bash
+cd extension && pnpm build          # reescribe dist/ en el sitio
+# luego pulsa ↻ en la tarjeta de Anima Bridge en chrome://extensions/
+```
+
+`pnpm build` vacía `dist/` sin borrar el directorio en sí, de modo que una carpeta ya cargada por Chrome nunca desaparece a mitad del build — si no, Chrome desactiva la extensión con *"manifest file is missing or unreadable"*.
+
+**Settings → Versiones** confirma qué se está ejecutando realmente. Si la versión de la extensión no coincide con la que acabas de compilar, Chrome sigue sirviendo una copia antigua — casi siempre una carpeta de release descomprimida en lugar de `dist/`. Elimina esa entrada y carga `extension/dist/`.
 
 ### Verificación
 

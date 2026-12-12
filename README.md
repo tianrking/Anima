@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-78%20passing-0f172a?style=flat-square&color=10b981" alt="78 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-80%20passing-0f172a?style=flat-square&color=10b981" alt="80 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -73,7 +73,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # or ~/.bashrc
 exec $SHELL
 ```
 
-Set `ANIMA_INSTALL_DIR=/usr/local/bin` before the command to install somewhere already on `PATH`, or `ANIMA_VERSION=v0.2.4` to pin a specific release.
+Set `ANIMA_INSTALL_DIR=/usr/local/bin` before the command to install somewhere already on `PATH`, or `ANIMA_VERSION=v0.2.5` to pin a specific release.
 
 **Windows** (`x86_64` / `ARM64`, installs to `%LOCALAPPDATA%\Anima\bin` and updates your `PATH`):
 
@@ -180,7 +180,7 @@ Auto-send only fires when the composer was **empty** before the result was inser
 
 **Settings → Language** switches the extension between English, 繁體中文, 简体中文, and Español. The default follows your browser, mapping `zh-HK` and `zh-MO` to traditional characters alongside `zh-TW`.
 
-The sidebar header and the toolbar popup both show the **Bridge** and **Daemon** versions side by side, and flag it when the two are different releases — the usual cause being a `pnpm build` that has not been picked up with a **↻ reload** in `chrome://extensions/`.
+**Settings → Versions** lists the **Bridge** and **Daemon** versions with a line telling you whether they agree; the sidebar header and the toolbar popup show the same pair at a glance. A mismatch is called out explicitly — the usual cause being a `pnpm build` that has not been picked up with a **↻ reload** in `chrome://extensions/`, or a daemon that still needs `anima restart`.
 
 ---
 
@@ -504,6 +504,20 @@ cd daemon && cargo build --release --locked
 cd ../extension && pnpm install --frozen-lockfile && pnpm build
 ```
 
+### Iterating on the extension
+
+> [!IMPORTANT]
+> For development, **Load unpacked** `extension/dist/` — not an unzipped release. A release zip is a frozen snapshot: it never changes, so ↻ reload keeps serving the same old build and the version in `chrome://extensions/` never moves no matter how many times you rebuild. `dist/` is the live build output, so every `pnpm build` is one ↻ away from running.
+
+```bash
+cd extension && pnpm build          # rewrites dist/ in place
+# then press ↻ on the Anima Bridge card in chrome://extensions/
+```
+
+`pnpm build` empties `dist/` without deleting the directory itself, so a folder Chrome already has loaded never disappears mid-build — otherwise Chrome disables the extension with *"manifest file is missing or unreadable"*.
+
+**Settings → Versions** confirms what is actually running. If the Bridge version there does not match what you just built, Chrome is still serving an older copy — most often an unzipped release folder loaded instead of `dist/`. Remove that entry and load `extension/dist/` instead.
+
 ### Verification
 
 CI runs on a 3-OS matrix (**Ubuntu · macOS · Windows**): formatting, Clippy with `-D warnings` on every OS, the Rust suite, the extension audit/type-check/test/build, and the full cross-stack E2E. To reproduce it locally:
@@ -512,16 +526,16 @@ CI runs on a 3-OS matrix (**Ubuntu · macOS · Windows**): formatting, Clippy wi
 cd daemon
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test                                   # 15 tests
+cargo test                                   # 22 tests
 cargo build --release
 
 cd ../extension
 pnpm audit --audit-level=moderate
 pnpm type-check
-pnpm test                                    # 38 tests
+pnpm test                                    # 58 tests
 pnpm build
 
-cd .. && node scripts/verify-e2e.mjs         # 8 live cross-stack checks
+cd .. && node scripts/verify-e2e.mjs         # 9 live cross-stack checks
 ```
 
 Clippy runs on all three operating systems because `cfg(windows)` branches and test-only targets compile nowhere else. If you have the targets installed, you can cover that locally without CI:

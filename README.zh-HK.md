@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-0f172a?style=flat-square&logo=rust&logoColor=06b6d4" alt="Rust 1.88+" />
   <img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-0f172a?style=flat-square&color=06b6d4" alt="MCP JSON-RPC 2.0" />
   <img src="https://img.shields.io/badge/Transport-WebSocket%20%2B%20SSE-0f172a?style=flat-square&color=8b5cf6" alt="WebSocket + SSE" />
-  <img src="https://img.shields.io/badge/Tests-78%20passing-0f172a?style=flat-square&color=10b981" alt="78 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-80%20passing-0f172a?style=flat-square&color=10b981" alt="80 tests passing" />
   <img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=10b981" alt="MIT License" />
 </p>
 
@@ -73,7 +73,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # 或 ~/.bashrc
 exec $SHELL
 ```
 
-在指令前加上 `ANIMA_INSTALL_DIR=/usr/local/bin` 可安裝到已在 `PATH` 的位置，或用 `ANIMA_VERSION=v0.2.4` 指定特定版本。
+在指令前加上 `ANIMA_INSTALL_DIR=/usr/local/bin` 可安裝到已在 `PATH` 的位置，或用 `ANIMA_VERSION=v0.2.5` 指定特定版本。
 
 **Windows**（`x86_64` / `ARM64`，安裝至 `%LOCALAPPDATA%\Anima\bin` 並更新使用者 `PATH`）：
 
@@ -180,7 +180,7 @@ anima start           # 服務於 127.0.0.1:3006
 
 **Settings → Language** 可在 English、繁體中文、简体中文、Español 之間切換。預設跟隨瀏覽器語言，並把 `zh-HK`、`zh-MO` 與 `zh-TW` 一併對應到繁體。
 
-側邊欄標題與工具列彈出視窗都會並排顯示 **擴充功能** 與 **Daemon** 的版本，兩者版本不一致時會標示出來——最常見的原因是 `pnpm build` 之後忘了到 `chrome://extensions/` 按 **↻ 重新載入**。
+**Settings → 版本** 會列出 **擴充功能** 與 **Daemon** 的版本，並直接告訴你兩者是否一致；側邊欄標題與工具列彈出視窗也會並排顯示同一組數字。版本不一致時會明確標示——最常見的原因是 `pnpm build` 之後忘了到 `chrome://extensions/` 按 **↻ 重新載入**，或是 daemon 還沒執行 `anima restart`。
 
 ---
 
@@ -503,6 +503,20 @@ cd daemon && cargo build --release --locked
 # 擴充功能 → dist/（Chrome、Edge、Brave、Arc）與 dist-firefox/（Firefox）
 cd ../extension && pnpm install --frozen-lockfile && pnpm build
 ```
+
+### 開發時如何迭代擴充功能
+
+> [!IMPORTANT]
+> 開發時請用**載入未封裝項目**載入 `extension/dist/`，**不要**載入解壓後的發布 zip。發布 zip 是凍結快照，內容永遠不變——所以你按多少次 ↻ 重新載入都還是那份舊構建，`chrome://extensions/` 顯示的版本也永遠不動。`dist/` 才是即時構建產物，每次 `pnpm build` 之後按一下 ↻ 就生效。
+
+```bash
+cd extension && pnpm build          # 就地改寫 dist/
+# 然後到 chrome://extensions/ 在 Anima Bridge 卡片上按 ↻
+```
+
+`pnpm build` 只清空 `dist/` 的內容，不會刪掉目錄本身——否則 Chrome 已載入的資料夾會在構建過程中消失，導致擴充功能被停用並報 *"manifest file is missing or unreadable"*。
+
+**Settings → 版本** 可以確認實際跑的是哪一版。若那裡顯示的擴充功能版本與你剛構建的不符，代表 Chrome 還在跑舊的那份——最常見的原因就是載入了解壓的發布資料夾而不是 `dist/`。移除那一項，改載入 `extension/dist/` 即可。
 
 ### 驗證
 

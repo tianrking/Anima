@@ -90,6 +90,11 @@ const en = {
   versionUnknown: 'not connected',
   versionMismatch:
     'Bridge v{bridge} and daemon v{daemon} are different releases. Reload the extension, or run `anima restart` after updating.',
+  versionsTitle: 'Versions',
+  versionsInSync: 'Extension and daemon are on the same release.',
+  versionsDisconnected: 'Connect to the daemon to see its version.',
+  versionsReloadHint:
+    'Reload at chrome://extensions/ (↻) to pick up a new extension build, and run `anima restart` to pick up a new daemon.',
 
   // Autonomous-loop guard
   maxAutoRounds: 'Pause automation after N consecutive auto-runs',
@@ -176,6 +181,11 @@ const zhTW: Partial<Messages> = {
   versionUnknown: '未連線',
   versionMismatch:
     '擴充功能 v{bridge} 與 daemon v{daemon} 版本不一致。請重新載入擴充功能，或更新後執行 `anima restart`。',
+  versionsTitle: '版本',
+  versionsInSync: '擴充功能與 daemon 版本一致。',
+  versionsDisconnected: '連上 daemon 後才會顯示它的版本。',
+  versionsReloadHint:
+    '擴充功能有新構建時，到 chrome://extensions/ 按 ↻ 重新載入；daemon 有新版時執行 `anima restart`。',
 
   maxAutoRounds: '連續自動執行幾輪後暫停',
   maxAutoRoundsHint: '設為 0 代表取消煞車，讓循環無限制執行。',
@@ -255,6 +265,11 @@ const zhCN: Partial<Messages> = {
   versionUnknown: '未连接',
   versionMismatch:
     '扩展 v{bridge} 与 daemon v{daemon} 版本不一致。请重新加载扩展，或更新后执行 `anima restart`。',
+  versionsTitle: '版本',
+  versionsInSync: '扩展与 daemon 版本一致。',
+  versionsDisconnected: '连上 daemon 后才会显示它的版本。',
+  versionsReloadHint:
+    '扩展有新构建时，到 chrome://extensions/ 按 ↻ 重新加载；daemon 有新版时执行 `anima restart`。',
 
   maxAutoRounds: '连续自动执行几轮后暂停',
   maxAutoRoundsHint: '设为 0 表示取消刹车，让循环无限制运行。',
@@ -334,6 +349,11 @@ const es: Partial<Messages> = {
   versionUnknown: 'sin conexión',
   versionMismatch:
     'La extensión v{bridge} y el daemon v{daemon} son versiones distintas. Recarga la extensión o ejecuta `anima restart` tras actualizar.',
+  versionsTitle: 'Versiones',
+  versionsInSync: 'La extensión y el daemon están en la misma versión.',
+  versionsDisconnected: 'Conecta con el daemon para ver su versión.',
+  versionsReloadHint:
+    'Recarga en chrome://extensions/ (↻) para recoger una compilación nueva de la extensión, y ejecuta `anima restart` para el daemon.',
 
   maxAutoRounds: 'Pausar tras N ejecuciones automáticas seguidas',
   maxAutoRoundsHint: '0 desactiva el freno y deja que el bucle corra sin límite.',
