@@ -122,7 +122,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # 或 ~/.bashrc
 exec $SHELL
 ```
 
-在指令前加上 `ANIMA_INSTALL_DIR=/usr/local/bin` 可安裝到已在 `PATH` 的位置，或用 `ANIMA_VERSION=v0.2.5` 指定特定版本。
+在指令前加上 `ANIMA_INSTALL_DIR=/usr/local/bin` 可安裝到已在 `PATH` 的位置，或用 `ANIMA_VERSION=v0.2.6` 指定特定版本。
 
 **Windows**（`x86_64` / `ARM64`，安裝至 `%LOCALAPPDATA%\Anima\bin` 並更新使用者 `PATH`）：
 
