@@ -676,3 +676,9 @@ Both the `anima` daemon and the `Anima Bridge` extension are implemented from sc
 ## License
 
 **[MIT](LICENSE)** &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com)
+
+---
+
+## Community
+
+Proudly shared with and supported by the **[LINUX DO](https://linux.do)** community — discussions, feedback, and contributions are always welcome.

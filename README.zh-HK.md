@@ -676,3 +676,9 @@ cargo clippy --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
 ## 授權
 
 **[MIT](LICENSE)** &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com)
+
+---
+
+## 社群與交流
+
+本專案同步分享並感謝 **[LINUX DO](https://linux.do)** 社群的支持與交流，歡迎各位佬友回饋建議與參與貢獻。

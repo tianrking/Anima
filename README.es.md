@@ -676,3 +676,9 @@ Tanto el daemon `anima` como la extensión `Anima Bridge` están implementados d
 ## Licencia
 
 **[MIT](LICENSE)** &copy; 2026 [tianrking](mailto:tian.r.king@gmail.com)
+
+---
+
+## Comunidad
+
+Compartido con orgullo junto a la comunidad **[LINUX DO](https://linux.do)** — comentarios, ideas y contribuciones son siempre bienvenidos.
