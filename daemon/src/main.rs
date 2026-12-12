@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -564,6 +565,10 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// How long in-flight requests get to finish once shutdown starts, before the
+/// long-lived browser streams are dropped so the process can exit.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+
 /// Serve in the foreground until interrupted, recording the pid while we hold
 /// the port so `status`, `stop`, and `restart` can find this process.
 async fn run_start(home: Option<&Path>, port: Option<u16>, roots: &[PathBuf]) -> Result<()> {
@@ -649,9 +654,36 @@ async fn run_start(home: Option<&Path>, port: Option<u16>, roots: &[PathBuf]) ->
         upstream_cnt
     );
 
-    let served = axum::serve(listener, runtime.router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    // A graceful shutdown waits for every in-flight connection to close, but
+    // the SSE and WebSocket streams a browser holds never end on their own, so
+    // waiting unconditionally means never exiting while a tab is attached.
+    // Let short requests drain, then drop the streams and go.
+    let (began_tx, began_rx) = tokio::sync::oneshot::channel();
+    // Scoped so the server future — and with it every socket it still holds —
+    // is dropped before the shutdown work below runs.
+    let served = {
+        let server = axum::serve(listener, runtime.router)
+            .with_graceful_shutdown(async move {
+                shutdown_signal().await;
+                let _ = began_tx.send(());
+            })
+            .into_future();
+        tokio::pin!(server);
+
+        tokio::select! {
+            res = &mut server => res,
+            _ = async move {
+                let _ = began_rx.await;
+                tokio::time::sleep(SHUTDOWN_GRACE).await;
+            } => {
+                tracing::info!(
+                    "closing streams still open after {}s",
+                    SHUTDOWN_GRACE.as_secs()
+                );
+                Ok(())
+            }
+        }
+    };
 
     runtime.watcher_handle.abort();
     runtime.upstream_manager.shutdown_all().await;

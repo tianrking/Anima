@@ -203,6 +203,7 @@ enabled = true
 
   let sse = null;
   let ws = null;
+  let daemonExited = false;
 
   try {
     const health = await waitForHealth(baseUrl);
@@ -476,6 +477,23 @@ enabled = true
     });
     assert.equal(unforgeChat.result.isError, false);
 
+    // Shutdown must not block on the long-lived streams a browser holds.
+    // Deliberately leave SSE and WebSocket attached: a graceful shutdown that
+    // waits for them to close on their own never exits, which would make
+    // `anima stop` and `anima restart` unusable whenever a tab is connected.
+    const shutdownStart = Date.now();
+    daemon.kill('SIGTERM');
+    daemonExited = await Promise.race([
+      new Promise(resolve => daemon.once('exit', () => resolve(true))),
+      new Promise(resolve => setTimeout(() => resolve(false), 15000)),
+    ]);
+    assert.ok(
+      daemonExited,
+      'daemon did not exit within 15s of SIGTERM while SSE and WebSocket were still attached',
+    );
+    const shutdownSecs = ((Date.now() - shutdownStart) / 1000).toFixed(1);
+    console.log(`[E2E] SIGTERM with live SSE+WS attached exits in ${shutdownSecs}s OK`);
+
     console.log('\n[E2E] ALL CHECKS PASSED');
   } catch (err) {
     console.error('[E2E] FAILED:', err);
@@ -488,8 +506,10 @@ enabled = true
     try {
       ws?.close();
     } catch {}
-    daemon.kill('SIGTERM');
-    await new Promise(resolve => daemon.once('exit', resolve));
+    if (!daemonExited) {
+      daemon.kill('SIGKILL');
+      await new Promise(resolve => daemon.once('exit', resolve));
+    }
     fs.rmSync(tempBase, { recursive: true, force: true });
   }
 }
