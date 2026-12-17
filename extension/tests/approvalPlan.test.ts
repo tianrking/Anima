@@ -172,3 +172,10 @@ test('banner helpers summarise the pending batch', () => {
   );
   assert.deepEqual(highRiskNames([call('read_file')]), []);
 });
+
+// Moving local bytes to a remote AI is never a read-only action.
+test('attach_file always requires manual approval, even with instant mode and high-risk toggle off', () => {
+  const result = resolveTier('attach_file', { mode: 'instant', confirmHighRisk: false, readOnlyInstant: true, countdownMs: 3000, highRiskCountdownMs: 10000 });
+  assert.equal(result.tier, 'manual');
+  assert.equal(result.risk, 'high-risk');
+});

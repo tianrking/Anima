@@ -1,5 +1,13 @@
 import type { LanguagePreference } from './i18n.ts';
 
+/** File bytes from the daemon; never insert base64 into the chat composer. */
+export interface AnimaAttachment {
+  fileName: string;
+  mimeType: string;
+  base64: string;
+  size: number;
+}
+
 export type ToolOrigin = 'builtin' | 'forged' | 'upstream';
 
 export type TransportType = 'websocket' | 'sse';
@@ -60,7 +68,7 @@ export interface BridgeSettings {
   showInlineChip: boolean;
   /** UI language; `auto` follows the browser. */
   language: LanguagePreference;
-  /** UI color theme; defaults to `light`. */
+  /** UI color theme; defaults to `auto` (system preference). */
   theme: ThemePreference;
   /**
    * How many consecutive rounds may run without a human before automation
@@ -87,12 +95,13 @@ export const DEFAULT_BRIDGE_SETTINGS: BridgeSettings = {
   largeResultThreshold: 12000,
   showInlineChip: true,
   language: 'auto',
-  theme: 'light',
+  theme: 'auto',
   maxAutoRounds: 25,
 };
 
 export const HIGH_RISK_TOOLS = new Set([
   'exec_command',
+  'attach_file',
   'delete_file',
   'forge_tool',
   'unforge_tool',
@@ -198,5 +207,6 @@ export type RuntimeRequest =
   | { type: 'ANIMA_GET_AUDIT'; limit?: number };
 
 export type RuntimeBroadcast =
+  | { type: 'ANIMA_OPEN_SETTINGS' }
   | { type: 'ANIMA_STATE_UPDATED'; snapshot: DaemonSnapshot }
   | { type: 'ANIMA_SETTINGS_UPDATED'; settings: BridgeSettings };

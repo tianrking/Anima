@@ -14,6 +14,23 @@ function isThemePreference(value: unknown): value is ThemePreference {
   return typeof value === 'string' && (THEME_PREFERENCES as string[]).includes(value);
 }
 
+/** Switch the daemon transport without discarding a custom host, port or path. */
+export function switchTransportUrl(currentUrl: string, transport: 'websocket' | 'sse'): string {
+  const fallback = transport === 'websocket' ? 'ws://127.0.0.1:3006/ws' : 'http://127.0.0.1:3006/sse';
+  try {
+    const url = new URL(currentUrl);
+    if (!['ws:', 'wss:', 'http:', 'https:'].includes(url.protocol)) return fallback;
+    const secure = url.protocol === 'wss:' || url.protocol === 'https:';
+    url.protocol = transport === 'websocket' ? (secure ? 'wss:' : 'ws:') : (secure ? 'https:' : 'http:');
+    if (url.pathname === '/ws' || url.pathname === '/sse') {
+      url.pathname = transport === 'websocket' ? '/ws' : '/sse';
+    }
+    return url.toString();
+  } catch {
+    return fallback;
+  }
+}
+
 export function resolveEffectiveTheme(
   pref: ThemePreference,
   systemPrefersDark = false,

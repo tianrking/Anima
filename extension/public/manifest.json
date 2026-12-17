@@ -16,6 +16,10 @@
       "48": "icons/icon-48.png"
     }
   },
+  "options_ui": {
+    "page": "options/index.html",
+    "open_in_tab": true
+  },
   "background": {
     "service_worker": "background.js",
     "type": "module"

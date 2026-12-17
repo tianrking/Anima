@@ -108,3 +108,9 @@ test('prepareResultDelivery switches huge payloads to .txt attachments and keeps
   const disabled = prepareResultDelivery(bigText, { autoAttach: false, threshold: 12000, tag: 'search_code' });
   assert.equal(disabled.mode, 'inline');
 });
+
+test('auto-send leaves a manually staged attachment for explicit submission', () => {
+  const result = 'Local tool result';
+  assert.equal(shouldAutoSendAfterInsert('', result, result, true), false);
+  assert.equal(shouldAutoSendAfterInsert('', result, result, false), true);
+});

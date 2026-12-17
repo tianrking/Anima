@@ -93,6 +93,17 @@ await build({
   },
 });
 
+// Standalone settings page: identical components, no web-chat content script.
+await build({
+  root: path.join(rootDir, 'src/options'),
+  base: './', configFile: false, logLevel: 'warn',
+  build: {
+    outDir: path.join(distDir, 'options'),
+    emptyOutDir: true, minify: true,
+    rollupOptions: { input: path.join(rootDir, 'src/options/index.html') },
+  },
+});
+
 // 4. Copy manifest.json and icons for Chrome / Edge / Brave
 fs.cpSync(publicDir, distDir, { recursive: true });
 
@@ -119,4 +130,4 @@ fs.writeFileSync(
 console.log('[Anima Bridge] Built Chrome (dist/) and Firefox (dist-firefox/) cleanly:');
 console.log('  - dist/manifest.json (Chrome MV3 service_worker)');
 console.log('  - dist-firefox/manifest.json (Firefox MV3 scripts + gecko id)');
-console.log('  - background.js (ESM), content.js (IIFE), popup/index.html');
+console.log('  - background.js (ESM), content.js (IIFE), popup/index.html, options/index.html');

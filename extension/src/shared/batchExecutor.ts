@@ -1,16 +1,17 @@
 import { formatToolResultBlock } from './callParser.ts';
-import type { GrantApprovalResult, ParsedToolCall, PendingGrant } from './types.ts';
+import type { AnimaAttachment, GrantApprovalResult, ParsedToolCall, PendingGrant } from './types.ts';
 
 export interface BatchCallOutcome {
   call: ParsedToolCall;
   text: string;
   isError: boolean;
   durationMs: number;
+  attachment?: AnimaAttachment;
 }
 
 export type ToolRunner = (
   call: ParsedToolCall,
-) => Promise<{ text: string; isError: boolean }>;
+) => Promise<{ text: string; isError: boolean; attachment?: AnimaAttachment }>;
 
 /**
  * Executes a batch of tool calls concurrently, waits for all calls to settle,
@@ -30,6 +31,7 @@ export async function executeBatchCalls(
           text: res.text,
           isError: res.isError,
           durationMs: Date.now() - started,
+          attachment: res.attachment,
         };
       } catch (err) {
         return {
@@ -42,11 +44,15 @@ export async function executeBatchCalls(
     }),
   );
 
-  const combinedMessage = outcomes
-    .map(o => formatToolResultBlock(o.call.id, o.call.name, o.text, o.isError))
-    .join('\n\n');
+  const combinedMessage = formatBatchOutcomes(outcomes);
 
   return { outcomes, combinedMessage };
+}
+
+export function formatBatchOutcomes(outcomes: BatchCallOutcome[]): string {
+  return outcomes
+    .map(o => formatToolResultBlock(o.call.id, o.call.name, o.text, o.isError))
+    .join('\n\n');
 }
 
 /**
@@ -75,9 +81,11 @@ export function shouldAutoSendAfterInsert(
   inputBeforeInsert: string,
   inputAfterInsert: string,
   insertedText: string,
+  manualAttachmentPending = false,
 ): boolean {
   const expected = normalizeComposerText(insertedText);
   return (
+    !manualAttachmentPending &&
     isComposerEffectivelyEmpty(inputBeforeInsert) &&
     expected.length > 0 &&
     normalizeComposerText(inputAfterInsert) === expected

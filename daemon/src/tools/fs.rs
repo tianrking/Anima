@@ -1,17 +1,31 @@
 use anyhow::{bail, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use similar::TextDiff;
 use std::fs;
+use std::io::Read;
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
 use crate::registry::ToolDefinition;
-use crate::tools::{ToolContext, ToolOutput};
+use crate::tools::{ToolAttachment, ToolContext, ToolOutput};
 use crate::util::{atomic_write, portable_rel_path, truncate_head_tail};
 
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![
+        ToolDefinition {
+            name: "attach_file".to_string(),
+            description: "Prepare any local file inside allowed_roots as an attachment for the current web AI conversation. Requires explicit user approval; max 8 MiB; site upload restrictions still apply. Use find_files first when the location is unknown.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Existing file path, absolute or relative to primary allowed root." }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+        },
         ToolDefinition {
             name: "read_file".to_string(),
             description: "Read a text file inside allowed_roots with optional 1-based line slicing and byte limit.".to_string(),
@@ -102,6 +116,95 @@ pub fn definitions() -> Vec<ToolDefinition> {
             }),
         },
     ]
+}
+
+const MAX_ATTACHMENT_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct AttachFileArgs {
+    path: String,
+}
+
+fn attachment_mime(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "html" | "htm" => "text/html",
+        "js" | "mjs" => "text/javascript",
+        "ts" | "tsx" | "jsx" | "css" | "py" | "rs" | "toml" | "yaml" | "yml" => "text/plain",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+pub async fn attach_file(ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
+    let params: AttachFileArgs =
+        serde_json::from_value(args).context("invalid attach_file arguments")?;
+    let resolved = ctx.resolve_existing(&params.path)?;
+    if !resolved.is_file() {
+        return Ok(ToolOutput::err(format!(
+            "not a regular file: {}",
+            resolved.display()
+        )));
+    }
+    let metadata = fs::metadata(&resolved)?;
+    if metadata.len() > MAX_ATTACHMENT_BYTES {
+        return Ok(ToolOutput::err(format!(
+            "file too large for Anima attachment ({} bytes, maximum {}): {}",
+            metadata.len(),
+            MAX_ATTACHMENT_BYTES,
+            resolved.display()
+        )));
+    }
+    let file_name = resolved
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow::anyhow!("file name is not valid Unicode"))?
+        .to_string();
+    // Limit bytes read even if a file grows between stat and open.
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    fs::File::open(&resolved)?
+        .take(MAX_ATTACHMENT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
+        return Ok(ToolOutput::err(format!(
+            "file exceeds {} byte attachment limit",
+            MAX_ATTACHMENT_BYTES
+        )));
+    }
+    let size = bytes.len();
+    Ok(ToolOutput {
+        text: format!(
+            "File prepared for browser attachment: {} ({} bytes). Await composer confirmation.",
+            file_name, size
+        ),
+        is_error: false,
+        attachment: Some(ToolAttachment {
+            mime_type: attachment_mime(&file_name).to_string(),
+            file_name,
+            base64: STANDARD.encode(&bytes),
+            size,
+        }),
+    })
 }
 
 #[derive(Deserialize)]

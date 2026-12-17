@@ -242,6 +242,8 @@ export function findFirstVisible(selectors: string[], excludeClosest?: string): 
  * 2) DragEvent (`dragenter`/`dragover`/`drop`) onto the drop zone, or
  * 3) ClipboardEvent (`paste`) onto the active editor.
  */
+import { inputAcceptsFile } from './fileInputSelection.ts';
+
 export async function attachFileToDom(
   file: File,
   opts: {
@@ -262,16 +264,21 @@ export async function attachFileToDom(
 
   const dtForInput = buildDt();
   if (dtForInput) {
+    const visited = new Set<HTMLInputElement>();
     for (const sel of opts.fileInputSelectors ?? ['input[type="file"]']) {
-      const input = document.querySelector<HTMLInputElement>(sel);
-      if (!input) continue;
-      try {
-        input.files = dtForInput.files;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      } catch {
-        // Try next candidate
+      for (const input of document.querySelectorAll<HTMLInputElement>(sel)) {
+        if (visited.has(input)) continue;
+        visited.add(input);
+        if (input.disabled || !inputAcceptsFile(input.accept, file)) continue;
+        try {
+          input.files = dtForInput.files;
+          if (input.files?.length !== 1 || input.files[0]?.name !== file.name) continue;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          return true; // Event dispatch only; site-specific adapters must verify UI acceptance.
+        } catch {
+          // Try next candidate.
+        }
       }
     }
   }

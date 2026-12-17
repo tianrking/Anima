@@ -1,4 +1,4 @@
-import type { PendingGrant } from '../shared/types.ts';
+import type { AnimaAttachment, PendingGrant } from '../shared/types.ts';
 import { bridgeVersion, readServerInfo, type McpServerInfo } from '../shared/version.ts';
 
 export interface McpToolDef {
@@ -9,6 +9,7 @@ export interface McpToolDef {
 
 export interface McpCallResult {
   content: Array<{ type: string; text?: string }>;
+  structuredContent?: { animaAttachment?: AnimaAttachment };
   isError?: boolean;
 }
 

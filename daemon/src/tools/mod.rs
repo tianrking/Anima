@@ -4,6 +4,7 @@ pub mod forge;
 pub mod fs;
 pub mod search;
 
+use serde::Serialize;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -16,10 +17,20 @@ use crate::registry::{ToolDefinition, ToolLookup, ToolRegistry};
 use crate::sandbox::{CommandGuard, PathSandbox};
 use crate::upstream::UpstreamManager;
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolAttachment {
+    pub file_name: String,
+    pub mime_type: String,
+    pub base64: String,
+    pub size: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
     pub text: String,
     pub is_error: bool,
+    pub attachment: Option<ToolAttachment>,
 }
 
 impl ToolOutput {
@@ -27,6 +38,7 @@ impl ToolOutput {
         Self {
             text: text.into(),
             is_error: false,
+            attachment: None,
         }
     }
 
@@ -34,6 +46,7 @@ impl ToolOutput {
         Self {
             text: text.into(),
             is_error: true,
+            attachment: None,
         }
     }
 }
@@ -113,6 +126,7 @@ pub async fn dispatch_tool_call(
     let res = match lookup {
         ToolLookup::Builtin(_) => match name {
             "read_file" => fs::read_file(ctx, arguments).await,
+            "attach_file" => fs::attach_file(ctx, arguments).await,
             "write_file" => fs::write_file(ctx, arguments).await,
             "edit_file" => fs::edit_file(ctx, arguments).await,
             "list_dir" => fs::list_dir(ctx, arguments).await,

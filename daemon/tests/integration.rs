@@ -1000,3 +1000,89 @@ for line in sys.stdin:
     upstream_mgr.shutdown_all().await;
     server_task.abort();
 }
+
+#[tokio::test]
+async fn attach_file_supports_arbitrary_binary_and_bounded_files() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let ctx = make_ctx(home.path(), root.path(), AnimaConfig::default());
+
+    let binary = vec![0u8, 1, 2, 255, 0, 129, 254];
+    fs::write(root.path().join("unusual.custom"), &binary).unwrap();
+    let out = dispatch_tool_call(&ctx, "attach_file", json!({"path":"unusual.custom"}))
+        .await
+        .unwrap();
+    assert!(!out.is_error);
+    assert!(!out.text.contains(&STANDARD.encode(&binary)));
+    let file = out.attachment.unwrap();
+    assert_eq!(file.file_name, "unusual.custom");
+    assert_eq!(file.mime_type, "application/octet-stream");
+    assert_eq!(file.size, binary.len());
+    assert_eq!(STANDARD.decode(file.base64).unwrap(), binary);
+
+    fs::write(root.path().join("image.png"), [137, 80, 78, 71, 0]).unwrap();
+    let image = dispatch_tool_call(&ctx, "attach_file", json!({"path":"image.png"}))
+        .await
+        .unwrap()
+        .attachment
+        .unwrap();
+    assert_eq!(image.mime_type, "image/png");
+
+    fs::write(root.path().join("big.bin"), vec![0u8; 8 * 1024 * 1024 + 1]).unwrap();
+    let big = dispatch_tool_call(&ctx, "attach_file", json!({"path":"big.bin"}))
+        .await
+        .unwrap();
+    assert!(big.is_error);
+    assert!(big.attachment.is_none());
+
+    fs::write(outside.path().join("secret.bin"), b"secret").unwrap();
+    assert!(dispatch_tool_call(
+        &ctx,
+        "attach_file",
+        json!({"path":outside.path().join("secret.bin")})
+    )
+    .await
+    .is_err());
+    assert!(
+        dispatch_tool_call(&ctx, "attach_file", json!({"path":"../secret.bin"}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn attach_file_mcp_reply_keeps_binary_out_of_text() {
+    use anima::mcp::protocol::McpDispatcher;
+    let root = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    let ctx = make_ctx(home.path(), root.path(), AnimaConfig::default());
+    fs::write(root.path().join("upload.custom"), b"hello\0binary").unwrap();
+    let dispatcher = McpDispatcher::new(ctx);
+    let request = json!({
+        "jsonrpc": "2.0", "id": 42, "method": "tools/call",
+        "params": {"name": "attach_file", "arguments": {"path": "upload.custom"}}
+    });
+    let response: Value =
+        serde_json::from_str(&dispatcher.handle_json(&request.to_string()).await.unwrap()).unwrap();
+    let result = &response["result"];
+    assert_eq!(result["isError"], false);
+    assert_eq!(
+        result["structuredContent"]["animaAttachment"]["fileName"],
+        "upload.custom"
+    );
+    assert_eq!(result["structuredContent"]["animaAttachment"]["size"], 12);
+    assert_eq!(
+        result["structuredContent"]["animaAttachment"]["mimeType"],
+        "application/octet-stream"
+    );
+    assert_eq!(
+        result["structuredContent"]["animaAttachment"]["base64"],
+        "aGVsbG8AYmluYXJ5"
+    );
+    assert!(!result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("aGVsbG8A"));
+}

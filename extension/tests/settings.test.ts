@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { migrateBridgeSettings, resolveEffectiveTheme } from '../src/shared/settings.ts';
+import { migrateBridgeSettings, resolveEffectiveTheme, switchTransportUrl } from '../src/shared/settings.ts';
 import { DEFAULT_BRIDGE_SETTINGS } from '../src/shared/types.ts';
 
 test('a fresh install lands on manual approval', () => {
@@ -98,9 +98,9 @@ test('migration stays idempotent with the new fields', () => {
   assert.deepEqual(migrateBridgeSettings(once), once);
 });
 
-test('theme defaults to light, rejects invalid values, and resolves auto against system preference', () => {
-  assert.equal(migrateBridgeSettings(undefined).theme, 'light');
-  assert.equal(migrateBridgeSettings({ theme: 'neon' }).theme, 'light');
+test('theme defaults to auto, rejects invalid values, and resolves auto against system preference', () => {
+  assert.equal(migrateBridgeSettings(undefined).theme, 'auto');
+  assert.equal(migrateBridgeSettings({ theme: 'neon' }).theme, 'auto');
   assert.equal(migrateBridgeSettings({ theme: 'dark' }).theme, 'dark');
   assert.equal(migrateBridgeSettings({ theme: 'auto' }).theme, 'auto');
 
@@ -108,4 +108,13 @@ test('theme defaults to light, rejects invalid values, and resolves auto against
   assert.equal(resolveEffectiveTheme('dark', false), 'dark');
   assert.equal(resolveEffectiveTheme('auto', false), 'light');
   assert.equal(resolveEffectiveTheme('auto', true), 'dark');
+});
+
+
+test('switching transports preserves custom daemon hosts, ports, paths and query parameters', () => {
+  assert.equal(switchTransportUrl('ws://mybox.local:12345/ws', 'sse'), 'http://mybox.local:12345/sse');
+  assert.equal(switchTransportUrl('https://myhost.example:9443/sse?token=xyz', 'websocket'), 'wss://myhost.example:9443/ws?token=xyz');
+  assert.equal(switchTransportUrl('wss://example.net/custom/mcp?x=1', 'sse'), 'https://example.net/custom/mcp?x=1');
+  assert.equal(switchTransportUrl('http://127.0.0.1:3006/sse', 'websocket'), 'ws://127.0.0.1:3006/ws');
+  assert.equal(switchTransportUrl('not a url', 'websocket'), 'ws://127.0.0.1:3006/ws');
 });

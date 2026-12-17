@@ -235,7 +235,23 @@ function scheduleReconnect(): void {
   }, 5000);
 }
 
-async function connectDaemon(): Promise<void> {
+/**
+ * Single-flight guard. On an MV3 cold start the top-level bootstrap and the
+ * keepalive alarm both call connectDaemon() in the same tick; without this
+ * guard two sockets race, the loser is leaked open, and one interleaving
+ * nulls the winner's healthy client back out (`client = null` in the catch).
+ */
+let connectInFlight: Promise<void> | null = null;
+
+function connectDaemon(): Promise<void> {
+  if (connectInFlight) return connectInFlight;
+  connectInFlight = doConnectDaemon().finally(() => {
+    connectInFlight = null;
+  });
+  return connectInFlight;
+}
+
+async function doConnectDaemon(): Promise<void> {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -292,7 +308,16 @@ async function connectDaemon(): Promise<void> {
       // left undefined by a daemon too old to report serverInfo.
       daemonVersion: nextClient.getServerInfo()?.version,
     };
-    await refreshTools(false);
+    // Tell every page IMMEDIATELY. The MCP session is authoritative for the
+    // connection status; pushing the tool catalogue below must never gate the
+    // broadcast, or a slow/hanging /api/tools leaves the UI frozen at
+    // "connecting" even though the daemon is perfectly reachable.
+    await broadcastSnapshot();
+    // Tool catalogue + pending grants refresh in the background. A failing or
+    // hanging HTTP side must not tear down a healthy MCP connection (the old
+    // awaited version routed refreshTools failures into the catch below,
+    // which closed the live socket and flapped the UI back to "error").
+    void refreshTools(false).catch(() => {});
   } catch (err) {
     nextClient.close();
     client = null;
@@ -376,7 +401,12 @@ async function handleMessage(msg: RuntimeRequest): Promise<unknown> {
       const text = (res.content ?? [])
         .map(c => c.text ?? JSON.stringify(c))
         .join('\n');
-      return { ok: true, text, isError: Boolean(res.isError) };
+      // Only the built-in, sandbox-checked attach_file may pass binary payloads
+      // to content scripts. Upstream tools cannot forge a composer attachment.
+      const attachment = msg.name === 'attach_file' && !res.isError
+        ? res.structuredContent?.animaAttachment
+        : undefined;
+      return { ok: true, text, isError: Boolean(res.isError), attachment };
     }
 
     case 'ANIMA_ROUTE_TOOLS': {
@@ -454,8 +484,13 @@ chrome.runtime.onMessage.addListener((msg: RuntimeRequest, sender, sendResponse)
   return true;
 });
 
-// Keepalive alarm prevents MV3 Service Worker dormancy from leaving stale sockets
-chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.4 });
+// Keepalive alarm prevents MV3 Service Worker dormancy from leaving stale sockets.
+// 0.5 min is Chrome's floor for packed extensions: anything below is clamped to
+// 30s (with a console warning), so ask for exactly the minimum. This alarm is
+// only the wake-up path of last resort — firings can be arbitrarily delayed
+// (battery saver, busy browser), which is why open chat tabs poll the worker
+// themselves instead of relying on it for recovery latency.
+chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name !== KEEPALIVE_ALARM) return;
   void (async () => {

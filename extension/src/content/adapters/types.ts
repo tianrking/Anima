@@ -16,6 +16,13 @@ export type SiteId =
   | 'arena'
   | 'generic';
 
+export interface AssistantReply {
+  source: Element;
+  text: string;
+  /** Stable assistant identity, if supplied by the host. */
+  key?: string;
+}
+
 export interface SiteAdapter {
   id: SiteId;
   label: string;
@@ -29,7 +36,11 @@ export interface SiteAdapter {
   getInlineAnchor(): Element | null;
   clickSend(): boolean;
   clickSendAsync(timeoutMs?: number, canSend?: () => boolean): Promise<boolean>;
+  /** Optional non-sensitive diagnostic after an unconfirmed auto-send. */
+  getSendFailureReason?(): string | null;
   getLatestAssistantTexts(): string[];
-  getLatestAssistantMessage?(): { source: Element; text: string } | null;
+  getLatestAssistantMessage?(): AssistantReply | null;
+  hasUnrenderedLatestTurn?(): boolean;
+  recoverLatestAssistantMessage?(canContinue: () => boolean): Promise<AssistantReply | null>;
   isGenerating(): boolean;
 }

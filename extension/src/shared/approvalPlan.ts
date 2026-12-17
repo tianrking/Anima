@@ -85,6 +85,8 @@ export function resolveTier(
   policy: ApprovalPolicy,
 ): { tier: ApprovalTier; delayMs: number; risk: CallRisk } {
   const risk = classifyRisk(toolName);
+  // Uploading local data to a web service always requires a human decision.
+  if (toolName === 'attach_file') return { tier: 'manual', delayMs: 0, risk: 'high-risk' };
 
   // The high-risk guard outranks the mode in every direction, so turning on
   // `countdown` or `instant` can never silently weaken it.

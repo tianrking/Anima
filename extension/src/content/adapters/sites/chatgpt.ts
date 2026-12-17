@@ -2,7 +2,6 @@ import { isComposerEffectivelyEmpty } from '../../../shared/batchExecutor.ts';
 import { resolveInlineMountTarget } from '../../ui/InlineChip.ts';
 import {
   attachFileToDom,
-  dispatchPlainEnter,
   isButtonEnabled,
   isElementVisible,
   pollUntil,
@@ -10,9 +9,14 @@ import {
   readTextExcludingThoughts,
   writeEditor,
 } from '../domUtils.ts';
-import type { SiteAdapter } from '../types.ts';
+import type { AssistantReply, SiteAdapter } from '../types.ts';
+import { isVirtualTailMounted, isCompletedTurn, stableChatGptReplyKey } from '../chatgptTurnGate.ts';
+import { prioritizeChatGptFileInputs } from '../fileInputSelection.ts';
+import { decideChatGptSend } from '../chatgptSendGate.ts';
 
 const CHATGPT_INPUT_SELECTORS = [
+  'form[data-chatgpt-composer] [data-composer-markdown][contenteditable="true"]',
+  'form[data-chatgpt-composer] .ProseMirror[contenteditable="true"]',
   'div#prompt-textarea.ProseMirror[contenteditable="true"]',
   'div#prompt-textarea[contenteditable="true"]',
   '.ProseMirror[contenteditable="true"]',
@@ -123,12 +127,19 @@ function findFirstVisibleInScope(scope: ParentNode, selectors: string[]): Elemen
 }
 
 function findChatGptSendButton(): HTMLButtonElement | null {
+  // Never select an unrelated Send action from the rest of the page.
   const form = findChatGptInput()?.closest('form');
-  const el =
-    (form ? findFirstVisibleInScope(form, [...CHATGPT_SEND_SELECTORS, 'button[type="submit"]']) : null) ??
-    findFirstVisibleInScope(document, CHATGPT_SEND_SELECTORS);
-  return el as HTMLButtonElement | null;
+  if (!form) return null;
+  const el = findFirstVisibleInScope(form, [
+    'button[type="submit"][aria-label="Send" i]',
+    ...CHATGPT_SEND_SELECTORS,
+    'button[type="submit"]',
+  ]);
+  return el instanceof HTMLButtonElement ? el : null;
 }
+
+// Diagnostic codes contain no composer text or other potentially sensitive data.
+let lastChatGptSendIssue: string | null = null;
 
 function isChatGptGeneratingNow(): boolean {
   const form = findChatGptInput()?.closest('form');
@@ -253,16 +264,125 @@ function findChatGptInlineAnchor(): Element | null {
   return null;
 }
 
-function getLatestChatGptAssistantMessage(): { source: Element; text: string } | null {
-  const nodes = Array.from(document.querySelectorAll(CHATGPT_ASSISTANT_COMBINED_SELECTOR));
+/** The current ChatGPT transcript mounts a moving subset of complete turns. */
+function findVirtualTail() {
+  const scroll = document.querySelector<HTMLElement>('[data-app-action-timeline-scroll]');
+  if (!scroll) return null;
+  const last = Array.from(scroll.querySelectorAll<HTMLElement>('[data-virtualized-turn]')).at(-1);
+  if (!last) return null;
+  const strip = last.parentElement;
+  const rail = strip?.parentElement;
+  // Require the observed virtualizer shape; do not infer from viewport visibility.
+  if (!strip || !rail || !rail.style.height) return null;
+  return { scroll, last, mounted: isVirtualTailMounted(rail.getBoundingClientRect().bottom, last.getBoundingClientRect().bottom) };
+}
+
+function getLatestChatGptAssistantMessage(): AssistantReply | null {
+  const tail = findVirtualTail();
+  if (tail && !tail.mounted) return null;
+  const scope: ParentNode = tail?.last ?? document;
+  const turn = tail?.last.querySelector('[data-talvt-turn-state]');
+  if (turn && !isCompletedTurn(turn.getAttribute('data-talvt-turn-state'))) return null;
+  // Prefer the final answer, never activity/thought wrappers.
+  const finalNodes = tail ? Array.from(scope.querySelectorAll('[data-chatgpt-assistant-response][data-final-response]')) : [];
+  const nodes = finalNodes.length ? finalNodes : Array.from(scope.querySelectorAll(CHATGPT_ASSISTANT_COMBINED_SELECTOR));
   for (let i = nodes.length - 1; i >= 0; i--) {
     const source = nodes[i]!;
+    const state = source.closest('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state') ?? null;
+    if (!isCompletedTurn(state)) return null;
     const text = readTextExcludingThoughts(source);
-    if (text.trim().length > 0) {
-      return { source, text };
+    if (text.trim()) {
+      const unit = source.getAttribute('data-content-search-unit-key') ?? source.getAttribute('data-chatgpt-search-unit-key');
+      const ids = source.getAttribute('data-chatgpt-search-message-ids') ?? source.getAttribute('data-message-id') ?? source.closest('[data-message-id]')?.getAttribute('data-message-id') ?? null;
+      return { source, text, key: stableChatGptReplyKey(unit, ids) };
     }
   }
   return null;
+}
+
+/** Only used after a live generation ends and the newest turn is unmounted.
+ * Restore the original position even on failure; never fight a user's input.
+ */
+async function recoverLatestChatGptAssistantMessage(canContinue: () => boolean): Promise<AssistantReply | null> {
+  const current = getLatestChatGptAssistantMessage();
+  if (current) return current;
+  const tail = findVirtualTail();
+  if (!tail || tail.mounted || document.hidden || !canContinue()) return null;
+  const scroll = tail.scroll;
+  const oldTop = scroll.scrollTop;
+  const oldBehavior = scroll.style.scrollBehavior;
+  const url = location.href;
+  let interrupted = false;
+  const interrupt = () => { interrupted = true; };
+  const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+  for (const event of events) document.addEventListener(event, interrupt, { capture: true, passive: true });
+  try {
+    scroll.style.scrollBehavior = 'auto';
+    scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+    let result: AssistantReply | null = null;
+    await pollUntil(() => {
+      if (interrupted || !canContinue() || location.href !== url || isChatGptGeneratingNow()) return true;
+      result = getLatestChatGptAssistantMessage();
+      // The estimated rail height can increase as the virtualizer measures its last turn.
+      if (!result && findVirtualTail()?.mounted === false) {
+        const bottom = scroll.scrollHeight - scroll.clientHeight;
+        if (Math.abs(scroll.scrollTop - bottom) > 2) scroll.scrollTop = bottom;
+      }
+      return result !== null;
+    }, 1200, 80);
+    return interrupted || !canContinue() || location.href !== url ? null : result;
+  } finally {
+    if (!interrupted && scroll.isConnected && location.href === url) scroll.scrollTop = oldTop;
+    scroll.style.scrollBehavior = oldBehavior;
+    for (const event of events) document.removeEventListener(event, interrupt, true);
+  }
+}
+
+/** A new composer preview, not a synthetic input event, confirms attachment staging. */
+function composerAttachmentState(fileName: string): { hasName: boolean; fingerprints: string[] } {
+  const editor = findChatGptInput();
+  const scope = editor?.closest('.composer-parent') ?? editor?.closest('form') ?? document;
+  const matching = [
+    '[data-testid*="attachment" i]',
+    '[data-testid*="upload" i]',
+    '[data-testid*="preview" i]',
+    '[aria-label*="Remove attachment" i]',
+    '[aria-label*="Remove file" i]',
+    '[aria-label*="移除附件"]',
+    'img[src^="blob:"]',
+    'img[alt]',
+    '[title]',
+  ];
+  const nodes = Array.from(scope.querySelectorAll(matching.join(', '))).filter(
+    el => !(el instanceof HTMLInputElement),
+  );
+  // Detect a newly rendered attachment thumbnail/card. Include outer HTML because
+  // React may reuse one wrapper node and replace its children.
+  const fingerprints = nodes.map(el => el.outerHTML.slice(0, 1400)).sort();
+  const name = fileName.toLocaleLowerCase();
+  const hasName = Array.from(scope.querySelectorAll('*')).some(el =>
+    el.children.length === 0 &&
+    [el.textContent, el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('alt')]
+      .some(v => (v ?? '').toLocaleLowerCase().includes(name)),
+  );
+  return { hasName, fingerprints };
+}
+
+async function attachChatGptFile(file: File): Promise<boolean> {
+  const before = composerAttachmentState(file.name);
+  const staged = await attachFileToDom(file, {
+    fileInputSelectors: prioritizeChatGptFileInputs(file),
+    dropZoneSelectors: ['#prompt-textarea', '.ProseMirror', '[data-composer-body]', '.composer-parent'],
+    editor: findChatGptInput(),
+  });
+  if (!staged) return false;
+  // The input now owns a File, but only a new preview/card means ChatGPT
+  // actually processed it. Do not silently accept a dropped file.
+  return pollUntil(() => {
+    const after = composerAttachmentState(file.name);
+    if (after.hasName && !before.hasName) return true;
+    return after.fingerprints.some(value => !before.fingerprints.includes(value));
+  }, 12000);
 }
 
 export const chatGptAdapter: SiteAdapter = {
@@ -273,12 +393,7 @@ export const chatGptAdapter: SiteAdapter = {
   isSameConversation: isSameChatGptConversation,
   getInputText: () => readEditor(findChatGptInput()),
   insertText: text => insertChatGptText(text),
-  attachFile: file =>
-    attachFileToDom(file, {
-      fileInputSelectors: ['input[type="file"][multiple]', 'input[type="file"]'],
-      dropZoneSelectors: ['#prompt-textarea', '.ProseMirror', '[data-composer-body]', '.composer-parent'],
-      editor: findChatGptInput(),
-    }),
+  attachFile: file => attachChatGptFile(file),
   getInlineAnchor: findChatGptInlineAnchor,
   clickSend: () => {
     const btn = findChatGptSendButton();
@@ -286,37 +401,53 @@ export const chatGptAdapter: SiteAdapter = {
     btn!.click();
     return true;
   },
-  clickSendAsync: (timeoutMs = 5000, canSend = () => true) => {
+  clickSendAsync: async (timeoutMs = 5000, canSend = () => true) => {
     const started = Date.now();
-    let lastClick = 0;
-    let enterFallbackTried = false;
-    return pollUntil(() => {
+    let clickedAt = 0;
+    lastChatGptSendIssue = null;
+    const confirmed = await pollUntil(() => {
+      const editor = findChatGptInput();
+      const elapsedMs = Date.now() - started;
       const generating = isChatGptGeneratingNow();
-      if (lastClick && (generating || isComposerEffectivelyEmpty(readEditor(findChatGptInput())))) {
-        return true;
-      }
-
-      const now = Date.now();
-      const waiting = now - started < 250 || (lastClick > 0 && now - lastClick < 600);
-      if (waiting || generating || !canSend()) return false;
-
-      const btn = findChatGptSendButton();
-      if (isButtonEnabled(btn)) {
-        lastClick = now;
-        btn!.click();
-        return false;
-      }
-
-      if (!enterFallbackTried && now - started >= 1800) {
-        enterFallbackTried = true;
-        if (dispatchPlainEnter(findChatGptInput())) {
-          lastClick = now;
-        }
+      // Read the current composer only, and never invoke canSend after a click:
+      // the button may have reacted while the DOM still displays the old text.
+      const eligible = !clickedAt && elapsedMs >= 350 && !generating;
+      const canSubmit = eligible ? canSend() : false;
+      const button = eligible && canSubmit ? findChatGptSendButton() : null;
+      const decision = decideChatGptSend({
+        elapsedMs,
+        clicked: clickedAt > 0,
+        generating,
+        composerEmpty: Boolean(editor && isComposerEffectivelyEmpty(readEditor(editor))),
+        canSend: canSubmit,
+        buttonFound: Boolean(button),
+        buttonEnabled: isButtonEnabled(button),
+      });
+      lastChatGptSendIssue = decision.reason;
+      if (decision.action === 'confirmed') return true;
+      if (decision.action !== 'click' || !button) return false;
+      clickedAt = Date.now();
+      lastChatGptSendIssue = 'click-unconfirmed';
+      try {
+        button.click();
+      } catch {
+        lastChatGptSendIssue = 'send-click-threw';
       }
       return false;
     }, timeoutMs);
+    if (!confirmed) {
+      console.warn('[Anima] ChatGPT auto-send not confirmed', {
+        reason: lastChatGptSendIssue,
+        attemptedClick: clickedAt > 0,
+        durationMs: Date.now() - started,
+      });
+    }
+    return confirmed;
   },
+  getSendFailureReason: () => lastChatGptSendIssue,
   getLatestAssistantMessage: getLatestChatGptAssistantMessage,
+  hasUnrenderedLatestTurn: () => findVirtualTail()?.mounted === false,
+  recoverLatestAssistantMessage: recoverLatestChatGptAssistantMessage,
   getLatestAssistantTexts: () => {
     const results: string[] = [];
     for (const node of document.querySelectorAll(CHATGPT_ASSISTANT_COMBINED_SELECTOR)) {

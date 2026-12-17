@@ -189,18 +189,17 @@ impl McpDispatcher {
                 }
 
                 match dispatch_tool_call(&self.ctx, tool_name, arguments).await {
-                    Ok(output) => JsonRpcResponse::ok(
-                        id,
-                        json!({
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": output.text
-                                }
-                            ],
+                    Ok(output) => {
+                        let mut result = json!({
+                            "content": [{ "type": "text", "text": output.text }],
                             "isError": output.is_error
-                        }),
-                    ),
+                        });
+                        // Keep binary data outside text content and human-visible tool history.
+                        if let Some(attachment) = output.attachment {
+                            result["structuredContent"] = json!({"animaAttachment": attachment});
+                        }
+                        JsonRpcResponse::ok(id, result)
+                    }
                     Err(err) => {
                         let msg = err.to_string();
                         if msg.contains("invalid")

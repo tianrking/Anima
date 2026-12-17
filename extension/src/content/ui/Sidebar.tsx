@@ -2,6 +2,7 @@ import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   executeBatchCalls,
+  formatBatchOutcomes,
   formatAuthorizedCapabilityResult,
   isComposerEffectivelyEmpty,
   prepareResultDelivery,
@@ -58,11 +59,14 @@ import {
   clampMaxAutoRounds,
   migrateBridgeSettings,
   resolveEffectiveTheme,
+  switchTransportUrl,
 } from '../../shared/settings.ts';
 import { bridgeVersion, isVersionMismatch } from '../../shared/version.ts';
 import { getConversationKey } from '../adapters/index.ts';
-import type { SiteAdapter } from '../adapters/types.ts';
+import type { AssistantReply, SiteAdapter } from '../adapters/types.ts';
+import { getReplySeenMap } from './replyIdentity.ts';
 import { InlineChipController } from './InlineChip.ts';
+import { ThemedSelect } from './ThemedSelect.tsx';
 
 const ENABLED_STORAGE_KEY = 'anima.bridge.enabledTools';
 const KNOWN_STORAGE_KEY = 'anima.bridge.knownTools';
@@ -144,14 +148,15 @@ function AnimaMarkIcon({ size = 16 }: { size?: number }) {
 }
 
 interface SidebarProps {
+  standalone?: boolean;
   adapter: SiteAdapter;
   isActive: () => boolean;
   onThemeChange?: (theme: 'light' | 'dark') => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChange }) => {
-  const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<ActiveTab>('tools');
+export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChange, standalone = false }) => {
+  const [open, setOpen] = useState(standalone);
+  const [tab, setTab] = useState<ActiveTab>(standalone ? 'settings' : 'activity');
   const [snapshot, setSnapshot] = useState<DaemonSnapshot>({
     status: 'disconnected',
     serverUrl: DEFAULT_BRIDGE_SETTINGS.serverUrl,
@@ -205,17 +210,55 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
   const callSeqRef = useRef(0);
   const nextUid = useCallback(() => `u_${++callSeqRef.current}`, []);
   const deliveryQueueRef = useRef<Promise<void>>(Promise.resolve());
+  // A manually staged attachment must never be sent by an unrelated result.
+  // Keep the hold per conversation until a new user submission is observed.
+  const manualAttachmentHoldsRef = useRef(new Map<string, number>());
+  const hasManualAttachmentHold = useCallback((conversation: string) =>
+    Array.from(manualAttachmentHoldsRef.current.keys()).some(key =>
+      adapter.isSameConversation(key, conversation)), [adapter]);
   const pendingStableScanRef = useRef<{ text: string; since: number } | null>(null);
   const stableTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scanDomCallsRef = useRef<(forceIncludeExisting?: boolean) => void>(() => {});
   const countdownRef = useRef<CountdownRunState | null>(null);
   const processedSignaturesRef = useRef<SeenCalls>(new Map());
   const processedRepliesRef = useRef(new WeakMap<Element, SeenCalls>());
+  const processedReplyKeysRef = useRef(new Map<string, SeenCalls>());
+  const recoveredReplyRef = useRef<AssistantReply | null>(null);
+  const awaitingHistorySeedRef = useRef(false);
+  const wasGeneratingRef = useRef(false);
+  const recoveryRef = useRef({ pending: false, attempts: 0, inFlight: false, nextAt: 0 });
   const knownToolsRef = useRef<Set<string> | null>(null);
   const settingsLoadedRef = useRef(false);
   const conversationKeyRef = useRef<string>(getConversationKey());
   const inlineChipRef = useRef<InlineChipController | null>(null);
-  const insertInstructionsRef = useRef<() => void>(() => {});
+  const [inlineChipMounted, setInlineChipMounted] = useState(false);
+  const inlineChipMountedRef = useRef(false);
+  const updateInlineChipMounted = useCallback((mounted: boolean) => {
+    if (inlineChipMountedRef.current === mounted) return;
+    inlineChipMountedRef.current = mounted;
+    setInlineChipMounted(mounted);
+  }, []);
+  const activeToolCallsRef = useRef<Set<string>>(new Set());
+  const deliveringResultsRef = useRef(0);
+  const uploadingFilesRef = useRef(0);
+  const refreshInlineActivity = useCallback(() => {
+    inlineChipRef.current?.setActivity(
+      activeToolCallsRef.current.size,
+      deliveringResultsRef.current > 0,
+      uploadingFilesRef.current > 0,
+    );
+  }, []);
+  const attachFileWithStatus = useCallback(async (file: File): Promise<boolean> => {
+    uploadingFilesRef.current += 1;
+    refreshInlineActivity();
+    try {
+      return await adapter.attachFile(file);
+    } finally {
+      uploadingFilesRef.current = Math.max(0, uploadingFilesRef.current - 1);
+      refreshInlineActivity();
+    }
+  }, [adapter, refreshInlineActivity]);
+
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const enabledRef = useRef(enabledTools);
@@ -250,27 +293,25 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
     }, 3800);
   }, []);
 
-  const getAssistantBlocks = useCallback((): { text: string; seen: SeenCalls }[] => {
+  const getAssistantBlocks = useCallback((): { text: string; seen: SeenCalls; key?: string }[] => {
     if (!adapter.getLatestAssistantMessage) {
       return adapter.getLatestAssistantTexts().map(text => ({ text, seen: processedSignaturesRef.current }));
     }
-    const reply = adapter.getLatestAssistantMessage();
+    const reply = adapter.getLatestAssistantMessage() ?? recoveredReplyRef.current;
     if (!reply) return [];
-    let seen = processedRepliesRef.current.get(reply.source);
-    if (!seen) {
-      seen = new Map();
-      processedRepliesRef.current.set(reply.source, seen);
-    }
-    return [{ text: reply.text, seen }];
+    const seen = getReplySeenMap(processedRepliesRef.current, processedReplyKeysRef.current, reply.source, reply.key);
+    return [{ text: reply.text, seen, key: reply.key }];
   }, [adapter]);
 
   const seedExistingHistoryCalls = useCallback(() => {
-    for (const { text, seen } of getAssistantBlocks()) {
+    const blocks = getAssistantBlocks();
+    awaitingHistorySeedRef.current = !blocks.length && adapter.hasUnrenderedLatestTurn?.() === true;
+    for (const { text, seen } of blocks) {
       for (const call of parseAnimaCalls(text)) {
         seen.set(call.parseError ? call.rawBlock : callSignature(call), 'history');
       }
     }
-  }, [getAssistantBlocks]);
+  }, [adapter, getAssistantBlocks]);
 
   const syncEnablementFromTools = useCallback(
     async (tools: AnimaTool[], isLiveUpdate: boolean) => {
@@ -311,7 +352,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
   // Initial load & broadcast listener
   useEffect(() => {
     let mounted = true;
-    seedExistingHistoryCalls();
+    if (!standalone) seedExistingHistoryCalls();
 
     void (async () => {
       try {
@@ -334,7 +375,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
       }
     })();
 
-    const listener = (msg: RuntimeBroadcast) => {
+    const listener = (msg: RuntimeBroadcast, _sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => {
+      if (msg?.type === 'ANIMA_OPEN_SETTINGS') {
+        if (!isActive()) return;
+        setTab('settings');
+        setOpen(true);
+        sendResponse({ ok: true });
+        return;
+      }
       if (!isActive()) return;
       if (msg?.type === 'ANIMA_STATE_UPDATED' && msg.snapshot) {
         setSnapshot(msg.snapshot);
@@ -347,15 +395,37 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
     };
     chrome.runtime.onMessage.addListener(listener);
 
+    // Recovery path of last resort. A push broadcast is only as reliable as
+    // the moment it is sent: if the service worker was dormant (or killed
+    // right after its last "connecting" broadcast), the page freezes on that
+    // stale snapshot until a refresh. Any message from a content script wakes
+    // the MV3 service worker, so this poll both converges a stale UI and
+    // drives reconnect attempts while a chat tab is open — without betting on
+    // chrome.alarms, whose firings Chrome may delay arbitrarily.
+    const pollTimer = setInterval(() => {
+      if (!mounted || !isActive()) return;
+      void (async () => {
+        try {
+          const stateRes = await sendRuntime({ type: 'ANIMA_GET_STATE' });
+          if (!mounted || !isActive() || !stateRes?.ok || !stateRes.snapshot) return;
+          setSnapshot(stateRes.snapshot);
+          await syncEnablementFromTools(stateRes.snapshot.tools, false);
+        } catch {
+          // Extension context reload
+        }
+      })();
+    }, 10000);
+
     return () => {
       mounted = false;
+      clearInterval(pollTimer);
       try {
         chrome.runtime.onMessage.removeListener(listener);
       } catch {
         // Chrome has already removed the listener when the context was invalidated.
       }
     };
-  }, [isActive, seedExistingHistoryCalls, syncEnablementFromTools]);
+  }, [isActive, seedExistingHistoryCalls, syncEnablementFromTools, standalone]);
 
   const insertAndMaybeSend = useCallback(
     (
@@ -382,7 +452,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
             const file = new File([plan.fileContent], plan.fileName, {
               type: 'text/plain;charset=utf-8',
             });
-            attached = await adapter.attachFile(file);
+            attached = await attachFileWithStatus(file);
             if (!canDeliver()) return;
             if (attached) {
               textToInsert = plan.pointerText;
@@ -398,6 +468,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
             return;
           }
           if (!allowAutoSend || !settingsRef.current.autoSend) return;
+          if (hasManualAttachmentHold(conversation)) {
+            showToast(tRef.current('toastResultLeft'));
+            return;
+          }
 
           if (!isComposerEffectivelyEmpty(before)) {
             showToast(tRef.current('toastResultLeft'));
@@ -407,16 +481,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
           const canSend = () =>
             canDeliver() &&
             settingsRef.current.autoSend &&
-            shouldAutoSendAfterInsert(before, adapter.getInputText(), textToInsert);
-          const sent = await adapter.clickSendAsync(attached ? 10000 : 6000, canSend);
+            shouldAutoSendAfterInsert(before, adapter.getInputText(), textToInsert,
+              hasManualAttachmentHold(conversation));
+          const sent = await adapter.clickSendAsync(attached ? 14000 : 10000, canSend);
           if (!sent && canDeliver()) {
-            showToast(tRef.current('toastAutoSendSkipped'));
+            const reason = adapter.getSendFailureReason?.();
+            showToast(`${tRef.current('toastAutoSendSkipped')}${reason ? ` [${reason}]` : ''}`);
           }
         });
       deliveryQueueRef.current = task;
       return task;
     },
-    [adapter, isActive, showToast],
+    [adapter, attachFileWithStatus, hasManualAttachmentHold, isActive, showToast],
   );
 
   const runBatchAndInsert = useCallback(
@@ -437,24 +513,89 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
         ...prev.filter(r => !uidSet.has(r.uid)),
       ]);
 
-      const { outcomes, combinedMessage } = await executeBatchCalls(
-        calls.map(q => q.call),
-        async call => {
-          const res = await sendRuntime({
-            type: 'ANIMA_CALL_TOOL',
-            name: call.name,
-            arguments: call.arguments,
-          });
-          return {
-            text: res?.ok ? String(res.text ?? '') : String(res?.error ?? 'Execution failed'),
-            isError: !res?.ok || Boolean(res?.isError),
-          };
-        },
-      );
+      for (const q of calls) activeToolCallsRef.current.add(q.uid);
+      refreshInlineActivity();
+      let outcomes: Awaited<ReturnType<typeof executeBatchCalls>>['outcomes'];
+      let combinedMessage: string;
+      try {
+        const result = await executeBatchCalls(
+          calls.map(q => q.call),
+          async call => {
+            try {
+              const res = await sendRuntime({
+                type: 'ANIMA_CALL_TOOL',
+                name: call.name,
+                arguments: call.arguments,
+              });
+              return {
+                text: res?.ok ? String(res.text ?? '') : String(res?.error ?? 'Execution failed'),
+                isError: !res?.ok || Boolean(res?.isError),
+                attachment: res?.ok ? res.attachment : undefined,
+              };
+            } finally {
+              const queued = calls.find(q => q.call === call);
+              if (queued) activeToolCallsRef.current.delete(queued.uid);
+              refreshInlineActivity();
+            }
+          },
+        );
+        outcomes = result.outcomes;
+        combinedMessage = result.combinedMessage;
+      } finally {
+        for (const q of calls) activeToolCallsRef.current.delete(q.uid);
+        refreshInlineActivity();
+      }
 
       if (!isActive() || !adapter.isSameConversation(convKeyAtStart, getConversationKey())) {
         return;
       }
+
+      // Put explicit attachment staging on the same queue as sending, so a
+      // previously clicked Send cannot race with a newly staged manual file.
+      if (outcomes.some(outcome => !outcome.isError && outcome.attachment)) {
+        const holds = manualAttachmentHoldsRef.current;
+        holds.set(convKeyAtStart, (holds.get(convKeyAtStart) ?? 0) + 1);
+        const stageTask = deliveryQueueRef.current.catch(() => {}).then(async () => {
+          // Stage file attachments only after the daemon has returned safe file
+          // bytes, and only in the same conversation which initiated the request.
+          for (const outcome of outcomes) {
+            if (outcome.isError || !outcome.attachment) continue;
+            if (!isActive() || !adapter.isSameConversation(convKeyAtStart, getConversationKey())) return;
+            try {
+              const data = outcome.attachment;
+              if (!Number.isSafeInteger(data.size) || data.size < 0 || data.size > 8 * 1024 * 1024 ||
+                  !data.fileName || /[/\\]/.test(data.fileName) || !/^[A-Za-z0-9+/]*={0,2}$/.test(data.base64)) {
+                throw new Error('Invalid or oversized file attachment payload');
+              }
+              const raw = atob(data.base64);
+              if (raw.length !== data.size) throw new Error('Attachment size mismatch');
+              const bytes = new Uint8Array(raw.length);
+              for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+              const file = new File([bytes], data.fileName, { type: data.mimeType || 'application/octet-stream' });
+              const accepted = await attachFileWithStatus(file);
+              if (!isActive() || !adapter.isSameConversation(convKeyAtStart, getConversationKey())) return;
+              if (!accepted) throw new Error('Web composer did not confirm the attachment');
+              outcome.text = `Attachment staged in current conversation (NOT SENT): ${data.fileName} (${data.size} bytes). Review the attachment and send manually.`;
+              showToast(`Staged ${data.fileName}; send manually`);
+            } catch (err) {
+              outcome.isError = true;
+              outcome.text = `Attachment failed: ${err instanceof Error ? err.message : String(err)}. No upload success was confirmed.`;
+              showToast(outcome.text);
+            } finally {
+              // Don't retain a second copy of base64 in the React activity history.
+              outcome.attachment = undefined;
+            }
+          }
+        });
+        deliveryQueueRef.current = stageTask;
+        try {
+          await stageTask;
+        } finally {
+          holds.set(convKeyAtStart, Math.max(0, (holds.get(convKeyAtStart) ?? 1) - 1));
+        }
+        if (!isActive() || !adapter.isSameConversation(convKeyAtStart, getConversationKey())) return;
+      }
+      combinedMessage = formatBatchOutcomes(outcomes);
 
       const outcomeByUid = new Map(calls.map((q, idx) => [q.uid, outcomes[idx]]));
       setRecords(prev =>
@@ -471,9 +612,21 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
         }),
       );
 
-      await insertAndMaybeSend(combinedMessage, calls[0]?.call.name ?? 'batch', convKeyAtStart);
+      deliveringResultsRef.current += 1;
+      refreshInlineActivity();
+      try {
+        await insertAndMaybeSend(
+          combinedMessage,
+          calls[0]?.call.name ?? 'batch',
+          convKeyAtStart,
+          !calls.some(q => q.call.name === 'attach_file'),
+        );
+      } finally {
+        deliveringResultsRef.current = Math.max(0, deliveringResultsRef.current - 1);
+        refreshInlineActivity();
+      }
     },
-    [adapter, insertAndMaybeSend, isActive],
+    [adapter, attachFileWithStatus, insertAndMaybeSend, isActive, refreshInlineActivity],
   );
 
   /**
@@ -705,6 +858,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
     showToast(tRef.current('toastFullAutoEnabled'));
   }, [clearAutoRoundPause, flushPendingCallsWithPolicy, persistSettings, showToast]);
 
+  const disableFullAuto = useCallback(() => {
+    const next = persistSettings({
+      approvalMode: 'countdown',
+      autoExecute: false,
+      confirmHighRisk: true,
+      autoSend: false,
+    });
+    flushPendingCallsWithPolicy(next);
+    showToast(tRef.current('toastFullAutoDisabled'));
+  }, [flushPendingCallsWithPolicy, persistSettings, showToast]);
+
   const scanDomCalls = useCallback(
     (forceIncludeExisting = false) => {
       if (!isActive() || !settingsLoadedRef.current) return;
@@ -715,6 +879,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
         if (!isFirstTurnMigration) {
           processedSignaturesRef.current.clear();
           processedRepliesRef.current = new WeakMap();
+          processedReplyKeysRef.current.clear();
+          recoveredReplyRef.current = null;
+          wasGeneratingRef.current = false;
+          recoveryRef.current = { pending: false, attempts: 0, inFlight: false, nextAt: 0 };
           pendingStableScanRef.current = null;
           if (stableTimerRef.current) {
             clearTimeout(stableTimerRef.current);
@@ -731,9 +899,51 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
         }
       }
 
-      if (adapter.isGenerating()) return;
+      if (adapter.isGenerating()) {
+        if (!wasGeneratingRef.current) {
+          for (const [key, pending] of manualAttachmentHoldsRef.current) {
+            if (pending === 0 && adapter.isSameConversation(key, currentKey)) {
+              manualAttachmentHoldsRef.current.delete(key);
+            }
+          }
+          recoveredReplyRef.current = null;
+          pendingStableScanRef.current = null;
+          recoveryRef.current = { pending: false, attempts: 0, inFlight: false, nextAt: 0 };
+          awaitingHistorySeedRef.current = false;
+        }
+        wasGeneratingRef.current = true;
+        return;
+      }
+
+      if (wasGeneratingRef.current) {
+        wasGeneratingRef.current = false;
+        recoveryRef.current = { pending: Boolean(adapter.recoverLatestAssistantMessage), attempts: 0, inFlight: false, nextAt: 0 };
+      }
 
       const blocks = getAssistantBlocks();
+      const recovery = recoveryRef.current;
+      if (blocks.length) recovery.pending = false;
+      // Never run history just because scrolling mounted it after extension startup.
+      if (awaitingHistorySeedRef.current && blocks.length) {
+        seedExistingHistoryCalls();
+        if (!forceIncludeExisting) return;
+      }
+      if (!blocks.length && recovery.pending && !recovery.inFlight && recovery.attempts < 2 && Date.now() >= recovery.nextAt && !document.hidden && adapter.hasUnrenderedLatestTurn?.() && adapter.recoverLatestAssistantMessage) {
+        recovery.inFlight = true;
+        recovery.attempts += 1;
+        const canContinue = () => isActive() && recoveryRef.current === recovery && adapter.isSameConversation(currentKey, getConversationKey());
+        void adapter.recoverLatestAssistantMessage(canContinue).then(reply => {
+          if (reply && canContinue() && !adapter.isGenerating()) {
+            recoveredReplyRef.current = reply;
+            recovery.pending = false;
+          }
+        }).catch(() => {}).finally(() => {
+          recovery.inFlight = false;
+          recovery.nextAt = Date.now() + 1000;
+          if (canContinue()) scanDomCallsRef.current(false);
+        });
+        return;
+      }
       const pendingValid: Array<{ call: ParsedToolCall; seen: SeenCalls; sig: string }> = [];
       const pendingErrors: Array<{ call: ParsedToolCall; seen: SeenCalls; sig: string }> = [];
 
@@ -758,7 +968,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
       }
 
       if (!forceIncludeExisting) {
-        const snapshotText = blocks.map(b => b.text).join('\n\n---\n\n');
+        const snapshotText = blocks.map(b => `${b.key ?? ''}\n${b.text}`).join('\n\n---\n\n');
         const now = Date.now();
         const prevStable = pendingStableScanRef.current;
         if (!prevStable || prevStable.text !== snapshotText) {
@@ -913,23 +1123,30 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
     }
     try {
       inlineChipRef.current.sync({
-        enabled: settingsRef.current.showInlineChip,
+        // Only mount the tool-count chip on a healthy connection: an error /
+        // disconnected daemon must not leave a noisy chip in the composer.
+        enabled: settingsRef.current.showInlineChip && snapshot.status === 'connected',
         anchor: adapter.getInlineAnchor(),
         status: snapshot.status,
         enabledCount: enabledTools.size,
         totalCount: snapshot.counts.total,
         pendingAuthCount: snapshot.pendingGrants.length + pendingCalls.length,
+        activeCallCount: activeToolCallsRef.current.size,
+        deliveringResults: deliveringResultsRef.current > 0,
+        uploadingFile: uploadingFilesRef.current > 0,
         theme: effectiveTheme,
-        onInsertTools: () => insertInstructionsRef.current(),
         onOpenSidebar: () => setOpen(true),
       });
+      updateInlineChipMounted(inlineChipRef.current.isMounted());
     } catch {
       // Host DOM mutations or Trusted Types policies must not unmount the sidebar
+      updateInlineChipMounted(false);
     }
   }, [
     adapter,
     effectiveTheme,
     enabledTools.size,
+    updateInlineChipMounted,
     pendingCalls.length,
     snapshot.counts.total,
     snapshot.pendingGrants.length,
@@ -948,6 +1165,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
 
   // Batch DOM mutations. The timer also checks the context when the page is idle.
   useEffect(() => {
+    if (standalone) return;
     let frame: number | undefined;
     const scan = () => {
       frame = undefined;
@@ -971,6 +1189,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
       childList: true,
       subtree: true,
       characterData: true,
+      attributes: true,
+      attributeFilter: ['data-talvt-turn-state', 'data-final-response', 'data-content-search-unit-key', 'aria-busy', 'aria-disabled', 'disabled', 'data-testid'],
     });
     const interval = setInterval(() => {
       if (isActive()) scheduleScan();
@@ -980,7 +1200,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
       clearInterval(interval);
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [isActive, scanDomCalls, syncInlineChip]);
+  }, [isActive, scanDomCalls, syncInlineChip, standalone]);
 
   const toggleTool = (name: string) => {
     setEnabledTools(prev => {
@@ -1107,9 +1327,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
     );
   };
 
-  insertInstructionsRef.current = () => {
-    void handleInsertInstructions();
-  };
 
   // Approving or denying is a human in the loop, which is exactly what the
   // brake was waiting for: give the budget back.
@@ -1198,79 +1415,38 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
   };
 
   const renderToolGroup = (title: string, items: AnimaTool[], badgeClass: string) => {
-    if (items.length === 0) return null;
-    return (
-      <div className="anima-card" key={title}>
-        <div className="anima-group-title">
-          <span>{title}</span>
-          <span>{items.length}</span>
-        </div>
+    if (!items.length) return null;
+    return <section className="anima-settings-section" key={title} aria-label={title}>
+      <h2 className="anima-settings-heading anima-list-heading"><span>{title}</span><span>{items.length}</span></h2>
+      <div className="anima-list-panel">
         {items.map(tool => {
           const isExpanded = expandedTool === tool.name;
-          return (
-            <div key={tool.name} className="anima-tool-row">
-              <input
-                type="checkbox"
-                checked={enabledTools.has(tool.name)}
-                onChange={() => toggleTool(tool.name)}
-              />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span
-                    className="anima-strong"
-                    style={{ fontWeight: 600, cursor: 'pointer' }}
-                    onClick={() => setExpandedTool(isExpanded ? null : tool.name)}
-                  >
-                    {tool.name}
-                  </span>
-                  <span className={`anima-badge ${badgeClass}`}>
-                    {tool.origin === 'forged'
-                      ? tool.runtime ?? 'forged'
-                      : tool.origin === 'upstream'
-                        ? tool.upstream_name ?? 'upstream'
-                        : 'builtin'}
-                  </span>
-                </div>
-                <div className="anima-muted" style={{ fontSize: 11, marginTop: 2 }}>
-                  {tool.description}
-                </div>
-                {isExpanded && (
-                  <div>
-                    <pre className="anima-pre">
-                      {JSON.stringify(tool.inputSchema, null, 2)}
-                    </pre>
-                    {tool.origin === 'forged' && tool.code && (
-                      <pre className="anima-pre">{tool.code}</pre>
-                    )}
-                    {tool.origin === 'forged' && (
-                      <div style={{ marginTop: 6 }}>
-                        <button
-                          className="anima-btn danger"
-                          onClick={() => void handleUnforge(tool.name)}
-                        >
-                          Unforge Tool
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+          return <div key={tool.name} className={`anima-tool-row${isExpanded ? ' expanded' : ''}`}>
+            <div className="anima-tool-header">
+              <button type="button" className="anima-tool-expand" aria-expanded={isExpanded} title={tool.name} onClick={() => setExpandedTool(isExpanded ? null : tool.name)}>
+                <svg className="anima-tool-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+                <span className="anima-tool-copy"><span className="anima-tool-title">{tool.name}{tool.origin !== 'builtin' && <span className={`anima-badge ${badgeClass}`}>{tool.origin === 'forged' ? tool.runtime ?? 'forged' : tool.upstream_name ?? 'upstream'}</span>}</span><span className="anima-tool-description">{tool.description}</span></span>
+              </button>
+              <label className="anima-toggle anima-tool-switch"><input type="checkbox" aria-label={tool.name} checked={enabledTools.has(tool.name)} onChange={() => toggleTool(tool.name)} /></label>
             </div>
-          );
+            {isExpanded && <div className="anima-tool-details">
+              <pre className="anima-pre">{JSON.stringify(tool.inputSchema, null, 2)}</pre>
+              {tool.origin === 'forged' && tool.code && <pre className="anima-pre">{tool.code}</pre>}
+              {tool.origin === 'forged' && <button className="anima-btn danger" onClick={() => void handleUnforge(tool.name)}>Unforge Tool</button>}
+            </div>}
+          </div>;
         })}
       </div>
-    );
+    </section>;
   };
 
   const totalPendingBadge = snapshot.pendingGrants.length + pendingCalls.length;
 
   const extVersion = bridgeVersion();
-  const versionMismatch = isVersionMismatch(extVersion, snapshot.daemonVersion);
-  const versionTitle = versionMismatch
-    ? t('versionMismatch', { bridge: extVersion, daemon: snapshot.daemonVersion ?? '?' })
-    : `${t('versionBridge')} v${extVersion} · ${t('versionDaemon')} ${
-        snapshot.daemonVersion ? `v${snapshot.daemonVersion}` : t('versionUnknown')
-      }`;
+  // The extension release is always available; a daemon version is only
+  // trustworthy once the current endpoint has completed its handshake.
+  const connectedDaemonVersion = snapshot.status === 'connected' ? snapshot.daemonVersion : undefined;
+  const versionMismatch = isVersionMismatch(extVersion, connectedDaemonVersion);
   const brakeOn = isBrakeEnabled(settings.maxAutoRounds);
   const isFullAuto =
     settings.approvalMode === 'instant' &&
@@ -1329,7 +1505,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
   if (!open) {
     return (
       <>
-        <button className="anima-fab" onClick={() => setOpen(true)}>
+        <button className="anima-fab" style={{ display: !settings.showInlineChip || snapshot.status !== 'connected' || inlineChipMounted ? 'none' : undefined }} onClick={() => setOpen(true)}>
           <AnimaMarkIcon size={16} />
           <span className={`anima-dot ${snapshot.status}`} />
           <span>{t('pill')}</span>
@@ -1352,45 +1528,31 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
 
 
   return (
-    <div className="anima-drawer">
+    <div className={`anima-drawer${standalone ? ' anima-standalone' : ''}`}>
       <div className="anima-header">
         <div className="anima-brand">
           <AnimaMarkIcon size={18} />
           <span className={`anima-dot ${snapshot.status}`} />
           <span>{t('brand')}</span>
-          <span className="anima-site-pill">
+          <span className="anima-header-version" title={`${t('versionBridge')} v${extVersion}`}>
+            v{extVersion}
+          </span>
+          {!standalone && <span className="anima-site-pill">
             {adapter.label}
             {adapter.subMode?.() ? ` · ${adapter.subMode()}` : ''}
-          </span>
+          </span>}
         </div>
-        <button className="anima-btn" onClick={() => setOpen(false)}>
-          {t('hide')}
-        </button>
+        {!standalone && <button className="anima-btn anima-close-button" type="button" title={t('hide')} aria-label={t('hide')} onClick={() => setOpen(false)}>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>}
       </div>
 
-      <div className="anima-version-bar" title={versionTitle}>
-        <span>
-          {t('versionBridge')} v{extVersion}
-        </span>
-        <span>·</span>
-        <span>
-          {t('versionDaemon')}{' '}
-          {snapshot.daemonVersion ? `v${snapshot.daemonVersion}` : t('versionUnknown')}
-        </span>
-        {versionMismatch && (
-          <span className="anima-badge warn">
-            !
-          </span>
-        )}
-      </div>
+      {/* A single extension version in the header; the daemon's independently
+          negotiated version belongs next to its endpoint settings. */}
 
-      <div className="anima-tabs">
-        <button
-          className={`anima-tab ${tab === 'tools' ? 'active' : ''}`}
-          onClick={() => setTab('tools')}
-        >
-          {t('tabTools')} ({snapshot.counts.total})
-        </button>
+      {!standalone && <div className="anima-tabs">
         <button
           className={`anima-tab ${tab === 'activity' ? 'active' : ''}`}
           onClick={() => setTab('activity')}
@@ -1398,12 +1560,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
           {t('tabActivity')} {totalPendingBadge > 0 ? `(${totalPendingBadge})` : ''}
         </button>
         <button
+          className={`anima-tab ${tab === 'tools' ? 'active' : ''}`}
+          onClick={() => setTab('tools')}
+        >
+          {t('tabTools')} ({snapshot.counts.total})
+        </button>
+        <button
           className={`anima-tab ${tab === 'settings' ? 'active' : ''}`}
           onClick={() => setTab('settings')}
         >
           {t('tabSettings')}
         </button>
-      </div>
+      </div>}
 
       <div className="anima-body">
         {renderCountdownBar(true)}
@@ -1437,7 +1605,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
         )}
 
         {/* Always surface pending Capability Authorizations across tabs */}
-        {snapshot.pendingGrants.map(renderGrantCard)}
+        {!standalone && snapshot.pendingGrants.map(renderGrantCard)}
 
         {tab === 'tools' && (
           <>
@@ -1445,6 +1613,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
               <input
                 className="anima-input"
                 placeholder={t('searchPlaceholder')}
+                aria-label={t('searchPlaceholder')}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
               />
@@ -1455,9 +1624,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
                 {t('refresh')}
               </button>
             </div>
-            <div className="anima-toolbar anima-muted" style={{ justifyContent: 'space-between', fontSize: 11 }}>
+            <div className="anima-toolbar anima-tools-summary anima-muted" style={{ justifyContent: 'space-between', fontSize: 11 }}>
               <span>
-                {t('enabledCount')}: {enabledTools.size}/{snapshot.counts.total} &bull; {t('forgedCount')}: {snapshot.counts.forged} &bull; {t('upstreamCount')}: {snapshot.counts.upstream}
+                {t('enabledCount')}: {enabledTools.size}/{snapshot.counts.total}
               </span>
               <span style={{ display: 'flex', gap: 6 }}>
                 <button className="anima-btn" onClick={handleEnableAll}>{t('all')}</button>
@@ -1473,7 +1642,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
 
         {tab === 'activity' && (
           <>
-            <div className="anima-toolbar" style={{ justifyContent: 'space-between' }}>
+            <div className="anima-toolbar anima-activity-toolbar" style={{ justifyContent: 'space-between' }}>
               <button className="anima-btn" onClick={() => scanDomCalls(true)}>
                 {t('rescanLatest')}
               </button>
@@ -1517,7 +1686,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
                         </span>
                       )}
                     </div>
-                    <pre className="anima-pre">{JSON.stringify(queued.call.arguments, null, 2)}</pre>
+                    <details className="anima-activity-arguments" open={HIGH_RISK_TOOLS.has(queued.call.name)}>
+                      <summary>{t('callArguments')}</summary>
+                      <pre className="anima-pre">{JSON.stringify(queued.call.arguments, null, 2)}</pre>
+                    </details>
                     <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
                       <button className="anima-btn primary" onClick={() => handleApproveCall(queued)}>
                         {t('approveAndRun')}
@@ -1535,93 +1707,80 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
             )}
 
             {records.length === 0 ? (
-              <div className="anima-card anima-muted">
-                {t('noToolCalls')}
-              </div>
+              <div className="anima-list-panel anima-empty-state anima-muted">{t('noToolCalls')}</div>
             ) : (
-              records.map(rec => (
-                <div key={rec.uid} className="anima-card">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <strong>{rec.name}</strong>
-                    <span className="anima-badge builtin">
-                      {rec.status}
-                      {rec.durationMs !== undefined ? ` · ${rec.durationMs}ms` : ''}
-                    </span>
-                  </div>
-                  {rec.resultText && <pre className="anima-pre">{rec.resultText}</pre>}
-                </div>
-              ))
+              <section className="anima-settings-section"><h2 className="anima-settings-heading anima-list-heading">{t('recentCalls')}<span>{records.length}</span></h2><div className="anima-list-panel anima-activity-list" aria-label={t('recentCalls')}>
+                {records.map(rec => (
+                  <details key={rec.uid} className="anima-activity-entry" data-status={rec.status}>
+                    <summary className="anima-activity-summary">
+                      <span className="anima-activity-indicator" aria-hidden="true" />
+                      <span className="anima-activity-name" title={rec.name}>{rec.name}</span>
+                      <span className="anima-activity-meta">
+                        {rec.status}{rec.durationMs !== undefined ? ` · ${rec.durationMs}ms` : ''}
+                      </span>
+                      <svg className="anima-activity-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                    </summary>
+                    {rec.resultText && <pre className="anima-pre anima-activity-result">{rec.resultText}</pre>}
+                  </details>
+                ))}
+              </div></section>
             )}
           </>
         )}
 
         {tab === 'settings' && (
-          <div className="anima-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {/* Versions first: it is the first thing to check when something
-                looks stale, and the fix differs per side. */}
-            <div className={`anima-subbox${versionMismatch ? ' mismatch' : ''}`}>
-              <div className="anima-group-title" style={{ marginBottom: 6 }}>
-                <span>{t('versionsTitle')}</span>
+          <div className="anima-settings-layout">
+            <section className="anima-settings-section" aria-label={t('settingsAppearance')}>
+              <h2 className="anima-settings-heading">{t('settingsAppearance')}</h2>
+              <div className="anima-settings-panel">
+              <ThemedSelect label={t('theme')} leading={<><span className="anima-settings-label">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+                  <span>{t('theme')}</span>
+                </span></>} value={settings.theme} options={[{value:'auto',label:t('themeAutoShort')},{value:'light',label:t('themeLightShort')},{value:'dark',label:t('themeDarkShort')}]} onChange={value => persistSettings({ theme: value as ThemePreference })} />
+              <ThemedSelect label={t('language')} leading={<><span className="anima-settings-label">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.6 5.5 3.6 9S14.5 18.5 12 21c-2.5-2.5-3.6-5.5-3.6-9S9.5 5.5 12 3Z"/></svg>
+                  <span>{t('language')}</span>
+                </span></>} value={settings.language} options={LANGUAGE_OPTIONS} onChange={value => persistSettings({ language: value as LanguagePreference })} />
+            <label className="anima-toggle">
+              <span>{t('showInlineChip')}</span>
+              <input
+                type="checkbox"
+                checked={settings.showInlineChip}
+                onChange={e => persistSettings({ showInlineChip: e.target.checked })}
+              />
+            </label>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                <span className="anima-muted">{t('versionBridge')}</span>
-                <strong>v{extVersion}</strong>
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  fontSize: 12,
-                  marginTop: 3,
-                }}
-              >
-                <span className="anima-muted">{t('versionDaemon')}</span>
-                <strong className={snapshot.daemonVersion ? undefined : 'anima-muted'}>
-                  {snapshot.daemonVersion ? `v${snapshot.daemonVersion}` : t('versionUnknown')}
-                </strong>
-              </div>
-              <div
-                className={versionMismatch ? 'anima-warn-text' : 'anima-muted'}
-                style={{
-                  marginTop: 6,
-                  fontSize: 11,
-                }}
-              >
-                {versionMismatch
-                  ? t('versionMismatch', {
-                      bridge: extVersion,
-                      daemon: snapshot.daemonVersion ?? '?',
-                    })
-                  : snapshot.daemonVersion
-                    ? t('versionsInSync')
-                    : t('versionsDisconnected')}
-              </div>
-              {versionMismatch && (
-                <div className="anima-muted" style={{ marginTop: 4, fontSize: 11 }}>
-                  {t('versionsReloadHint')}
+            </section>
+            <section className="anima-settings-section" aria-label={t('settingsConnection')}>
+              <h2 className="anima-settings-heading">{t('settingsConnection')}</h2>
+              <div className="anima-settings-panel">
+              <div className={`anima-settings-connection-summary${versionMismatch && connectedDaemonVersion ? ' mismatch' : ''}`} role="status">
+                <div className="anima-settings-connection-main">
+                  <span className={`anima-connection-dot ${snapshot.status}`} aria-hidden="true" />
+                  <span className="anima-settings-connection-name">Anima daemon</span>
+                  <span className="anima-muted anima-settings-connection-status">{snapshot.status}</span>
+                </div>
+              {versionMismatch && connectedDaemonVersion && (
+                <div className="anima-warn-text" style={{ fontSize: 11, marginTop: 6 }} role="status">
+                  {t('versionMismatch', { bridge: extVersion, daemon: connectedDaemonVersion })}
+                  <div className="anima-muted" style={{ marginTop: 4 }}>
+                    {t('versionsReloadHint')}
+                  </div>
                 </div>
               )}
             </div>
 
-            <label style={{ fontSize: 12 }}>
-              {t('transport')}
-              <select
-                className="anima-input"
-                style={{ marginTop: 4 }}
-                value={settings.transport}
-                onChange={e => {
-                  const transport = e.target.value as 'websocket' | 'sse';
-                  const serverUrl =
-                    transport === 'websocket'
-                      ? 'ws://127.0.0.1:3006/ws'
-                      : 'http://127.0.0.1:3006/sse';
-                  setSettings(s => ({ ...s, transport, serverUrl }));
-                }}
-              >
-                <option value="websocket">{t('transportWs')}</option>
-                <option value="sse">{t('transportSse')}</option>
-              </select>
-            </label>
+              <details className="anima-settings-details">
+                <summary>{t('endpointUri')}<span aria-hidden="true">›</span></summary>
+                <div className="anima-settings-detail-body">
+            <ThemedSelect label={t('transport')} value={settings.transport} options={[{value:'websocket',label:t('transportWs')},{value:'sse',label:t('transportSse')}]} onChange={value => {
+                  const transport = value as 'websocket' | 'sse';
+                  setSettings(s => ({
+                    ...s,
+                    transport,
+                    serverUrl: switchTransportUrl(s.serverUrl, transport),
+                  }));
+                }} />
 
             <label style={{ fontSize: 12 }}>
               {t('endpointUri')}
@@ -1645,88 +1804,56 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
               />
             </label>
 
-            <label style={{ fontSize: 12 }}>
-              {t('language')}
-              <select
-                className="anima-input"
-                style={{ marginTop: 4 }}
-                value={settings.language}
-                onChange={e =>
-                  persistSettings({ language: e.target.value as LanguagePreference })
-                }
-              >
-                {LANGUAGE_OPTIONS.map(opt => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
 
-            <label style={{ fontSize: 12 }}>
-              {t('theme')}
-              <select
-                className="anima-input"
-                style={{ marginTop: 4 }}
-                value={settings.theme}
-                onChange={e =>
-                  persistSettings({ theme: e.target.value as ThemePreference })
-                }
-              >
-                <option value="light">{t('themeLight')}</option>
-                <option value="dark">{t('themeDark')}</option>
-                <option value="auto">{t('themeAuto')}</option>
-              </select>
-            </label>
 
-            <div className={`anima-card-auto${isFullAuto ? ' active' : ''}`}>
-              <div className="anima-group-title anima-auto-title" style={{ marginBottom: 4 }}>
-                <span>{t('fullAutoTitle')}</span>
-              </div>
-              <div className="anima-secondary" style={{ fontSize: 11, marginBottom: 6 }}>
-                {isFullAuto ? t('fullAutoActive') : t('fullAutoDesc')}
-              </div>
-              {isFullAuto ? (
+              <div className="anima-settings-actions">
                 <button
-                  className="anima-btn"
-                  onClick={() => {
-                    persistSettings({
-                      approvalMode: 'countdown',
-                      autoExecute: false,
-                      confirmHighRisk: true,
-                    });
-                    showToast(t('toastFullAutoDisabled'));
+                  type="button"
+                  className="anima-btn primary"
+                  style={{ flex: 1 }}
+                  onClick={async () => {
+                    await sendRuntime({ type: 'ANIMA_RECONNECT', settings });
+                    showToast(t('toastSaved'));
                   }}
                 >
-                  {t('fullAutoDisable')}
+                  {t('saveReconnect')}
                 </button>
-              ) : (
-                <button className="anima-btn primary" onClick={enableFullAuto}>
-                  {t('fullAutoEnable')}
+                <button
+                  type="button"
+                  className="anima-btn"
+                  onClick={() => void sendRuntime({ type: 'ANIMA_DISCONNECT' })}
+                >
+                  {t('disconnect')}
                 </button>
-              )}
-            </div>
+              </div>
+                </div>
+              </details>
+              </div>
+            </section>
+            <section className="anima-settings-section" aria-label={t('settingsExecution')}>
+              <h2 className="anima-settings-heading">{t('settingsExecution')}</h2>
+              <div className="anima-settings-panel">
+              <label className="anima-toggle anima-settings-full-auto">
+                <span className="anima-settings-full-auto-copy">
+                  <strong>{t('fullAutoTitle')}</strong>
+                  <small>{t('fullAutoDesc')}</small>
+                </span>
+                <input
+                  type="checkbox"
+                  aria-label={t('fullAutoTitle')}
+                  checked={isFullAuto}
+                  onChange={e => e.target.checked ? enableFullAuto() : disableFullAuto()}
+                />
+              </label>
 
-            <label style={{ fontSize: 12 }}>
-              {t('approvalMode')}
-              <select
-                className="anima-input"
-                style={{ marginTop: 4 }}
-                value={settings.approvalMode}
-                onChange={e => {
-                  const approvalMode = e.target.value as ApprovalMode;
+            <ThemedSelect label={t('approvalMode')} value={settings.approvalMode} options={[{value:'manual',label:t('modeManual')},{value:'countdown',label:t('modeCountdown')},{value:'instant',label:t('modeInstant')}]} onChange={value => {
+                  const approvalMode = value as ApprovalMode;
                   const next = persistSettings({
                     approvalMode,
                     autoExecute: approvalMode === 'instant',
                   });
                   flushPendingCallsWithPolicy(next);
-                }}
-              >
-                <option value="manual">{t('modeManual')}</option>
-                <option value="countdown">{t('modeCountdown')}</option>
-                <option value="instant">{t('modeInstant')}</option>
-              </select>
-            </label>
+                }} />
 
             {settings.approvalMode !== 'manual' && settings.confirmHighRisk && (
               <div className="anima-hint-warn">
@@ -1848,6 +1975,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
               />
             </label>
 
+              </div>
+            </section>
+            <section className="anima-settings-section" aria-label={t('settingsWorkflow')}>
+              <h2 className="anima-settings-heading">{t('settingsWorkflow')}</h2>
+              <div className="anima-settings-panel">
             <label className="anima-toggle">
               <span>{t('autoInsert')}</span>
               <input
@@ -1866,14 +1998,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
               />
             </label>
 
-            <label className="anima-toggle">
-              <span>{t('showInlineChip')}</span>
-              <input
-                type="checkbox"
-                checked={settings.showInlineChip}
-                onChange={e => persistSettings({ showInlineChip: e.target.checked })}
-              />
-            </label>
 
             <label className="anima-toggle">
               <span>{t('autoAttachLarge')}</span>
@@ -1905,6 +2029,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
               </label>
             )}
 
+              </div>
+            </section>
+            <section className="anima-settings-section" aria-label={t('settingsAdvanced')}>
+              <h2 className="anima-settings-heading">{t('settingsAdvanced')}</h2>
+              <div className="anima-settings-panel">
             <label className="anima-toggle">
               <span>{t('bm25Routing')}</span>
               <input
@@ -1931,39 +2060,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ adapter, isActive, onThemeChan
               </label>
             )}
 
-            <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-              <button
-                className="anima-btn primary"
-                style={{ flex: 1 }}
-                onClick={async () => {
-                  await sendRuntime({ type: 'ANIMA_RECONNECT', settings });
-                  showToast(t('toastSaved'));
-                }}
+              {!standalone && <button
+                type="button"
+                className="anima-btn primary anima-insert-tools-action"
+                onClick={() => void handleInsertInstructions()}
               >
-                {t('saveReconnect')}
-              </button>
-              <button
-                className="anima-btn"
-                onClick={() => void sendRuntime({ type: 'ANIMA_DISCONNECT' })}
-              >
-                {t('disconnect')}
-              </button>
-            </div>
+                {t('insertTools')} ({enabledTools.size})
+              </button>}
+              </div>
+            </section>
           </div>
         )}
       </div>
 
-      <div className="anima-footer">
-        <button className="anima-btn primary" style={{ flex: 1 }} onClick={() => void handleInsertInstructions()}>
-          {t('insertTools')} ({enabledTools.size})
-        </button>
-        <button
-          className="anima-btn"
-          onClick={() => void sendRuntime({ type: 'ANIMA_RECONNECT' })}
-        >
-          {t('reconnect')}
-        </button>
-      </div>
     </div>
   );
 };
